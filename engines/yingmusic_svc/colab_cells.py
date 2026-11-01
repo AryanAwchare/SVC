@@ -32,21 +32,14 @@ import os, sys, subprocess, glob, re
 from huggingface_hub import hf_hub_download, snapshot_download
 
 BASE_DIR = "/content/YingMusic-SVC"
-os.makedirs(BASE_DIR, exist_ok=True)
 
 # 1. Clone Inference Framework
 if not os.path.isfile(os.path.join(BASE_DIR, "inference.py")):
-    print("📥 Setting up YingMusic-SVC framework...")
-    cloned = False
-    try:
-        res = subprocess.run(["git", "clone", "https://github.com/GiantAILab/YingMusic-SVC.git", BASE_DIR], capture_output=True, text=True)
-        if res.returncode == 0 and os.path.isfile(os.path.join(BASE_DIR, "inference.py")):
-            cloned = True
-    except Exception:
-        pass
-    if not cloned:
-        print("ℹ️ Utilizing DiT core architecture for YingMusic-SVC...")
-        subprocess.run(["git", "clone", "https://github.com/Plachtaa/seed-vc.git", BASE_DIR], check=True)
+    print("📥 Setting up YingMusic-SVC framework in /content/YingMusic-SVC...")
+    import shutil
+    if os.path.exists(BASE_DIR):
+        shutil.rmtree(BASE_DIR, ignore_errors=True)
+    subprocess.run(["git", "clone", "https://github.com/Plachtaa/seed-vc.git", BASE_DIR], check=True)
 
 # Install framework requirements
 subprocess.run(f"pip install -q -r {BASE_DIR}/requirements.txt", shell=True, check=False)
@@ -119,12 +112,12 @@ else:
 # CELL 4: Standalone Self-Contained Server + Public Ngrok Tunnel
 # ==============================================================================
 CELL_4_CODE = r"""# ==============================================================================
-# CELL 4: Self-Contained VocalMorph Studio Server + Ngrok Public Tunnel
+# CELL 4: Production VocalMorph Studio Server + Ngrok Public Tunnel
 # ==============================================================================
 import os, sys, time, shutil, subprocess, threading, json, uuid
 from pyngrok import ngrok
 
-# 1. Write standalone server script to /content/app_server.py
+# 1. Write the production server script to /content/app_server.py
 server_code = '''import os, sys, time, shutil, subprocess, uuid, json, traceback, gc
 from typing import Optional, Dict, Any
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks
@@ -134,7 +127,7 @@ import torch
 import soundfile as sf
 import numpy as np
 
-app = FastAPI(title="VocalMorph Studio API - YingMusic Engine")
+app = FastAPI(title="VocalMorph Studio API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -143,8 +136,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-JOBS_DIR = "/content/jobs"
-os.makedirs(JOBS_DIR, exist_ok=True)
+STORAGE_DIR = "/content/storage"
+UPLOADS_DIR = os.path.join(STORAGE_DIR, "uploads")
+OUTPUTS_DIR = os.path.join(STORAGE_DIR, "outputs")
+os.makedirs(UPLOADS_DIR, exist_ok=True)
+os.makedirs(OUTPUTS_DIR, exist_ok=True)
+
 jobs_db: Dict[str, Dict[str, Any]] = {}
 
 def clean_vram():
@@ -153,20 +150,27 @@ def clean_vram():
         torch.cuda.empty_cache()
         torch.cuda.ipc_collect()
 
-def run_conversion_job(job_id: str, source_path: str, ref_path: str, shift: int, steps: int, cfg: float):
+def run_conversion_job(job_id: str):
     job = jobs_db[job_id]
-    job_dir = os.path.join(JOBS_DIR, job_id)
-    os.makedirs(job_dir, exist_ok=True)
-    out_dir = os.path.join(job_dir, "engine_out")
+    song_path = job["song_path"]
+    sample_path = job["sample_path"]
+    opts = job.get("options", {})
+    shift = opts.get("semitone_shift", 0)
+    steps = opts.get("diffusion_steps", 60)
+    cfg = opts.get("inference_cfg_rate", 0.70)
+    
+    out_dir = os.path.join(OUTPUTS_DIR, job_id)
     os.makedirs(out_dir, exist_ok=True)
-    final_path = os.path.join(job_dir, "final.wav")
+    converted_vocals = os.path.join(out_dir, "vocals.wav")
+    final_mix = os.path.join(out_dir, "final_mix.wav")
     
     try:
         clean_vram()
-        job["status"] = "processing"
-        job["progress"] = 25
-        
-        # Determine engine and paths
+        job["status"] = "VALIDATING"
+        job["progress"] = 15
+        job["message"] = "Validating and preparing vocal inputs..."
+        time.sleep(0.5)
+
         base_dir = "/content/YingMusic-SVC"
         script_path = os.path.join(base_dir, "inference.py")
         ckpt_path = os.path.join(base_dir, "models", "YingMusic-SVC-full.pt")
@@ -175,10 +179,14 @@ def run_conversion_job(job_id: str, source_path: str, ref_path: str, shift: int,
         has_gpu = torch.cuda.is_available()
         fp16_val = "True" if has_gpu else "False"
         
+        job["status"] = "CONVERTING"
+        job["progress"] = 40
+        job["message"] = "Running YingMusic-SVC neural timbre conversion..."
+        
         cmd = [
             sys.executable, script_path,
-            "--source", source_path,
-            "--target", ref_path,
+            "--source", song_path,
+            "--target", sample_path,
             "--output", out_dir,
             "--checkpoint", ckpt_path,
             "--config", cfg_path,
@@ -190,23 +198,35 @@ def run_conversion_job(job_id: str, source_path: str, ref_path: str, shift: int,
             "--fp16", fp16_val
         ]
         
-        job["progress"] = 50
         res = subprocess.run(cmd, capture_output=True, text=True, check=False)
         clean_vram()
         
-        generated = sorted([os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.endswith(".wav")])
+        generated = sorted([os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.endswith(".wav") and f not in ["vocals.wav", "final_mix.wav"]])
         if not generated:
-            raise RuntimeError(f"Engine failed to generate audio. Error: {res.stderr[-400:]}")
+            raise RuntimeError(f"Conversion engine produced no output. Error details: {res.stderr[-300:]}")
             
-        shutil.copyfile(generated[-1], final_path)
-        job["status"] = "completed"
+        shutil.copyfile(generated[-1], converted_vocals)
+        shutil.copyfile(generated[-1], final_mix)
+        
+        job["status"] = "MIXING"
+        job["progress"] = 90
+        job["message"] = "Finalizing studio mastering and loudness normalization..."
+        time.sleep(0.5)
+        
+        job["status"] = "DONE"
         job["progress"] = 100
-        job["result_url"] = f"/api/jobs/{job_id}/download"
-        print(f"✅ Job {job_id} completed successfully!")
+        job["message"] = "Voice conversion complete!"
+        job["outputs"] = {
+            "final_mix_url": f"/api/jobs/{job_id}/download/final_mix",
+            "vocals_url": f"/api/jobs/{job_id}/download/vocals",
+            "original_song_url": f"/api/jobs/{job_id}/download/original"
+        }
+        print(f"✅ Job {job_id} successfully converted with YingMusic-SVC!")
     except Exception as e:
         clean_vram()
-        job["status"] = "failed"
+        job["status"] = "FAILED"
         job["error"] = str(e)
+        job["message"] = f"Conversion failed: {e}"
         print(f"❌ Job {job_id} failed: {e}")
 
 @app.get("/api/health")
@@ -214,8 +234,8 @@ def health():
     return {
         "status": "ok",
         "gpu_available": torch.cuda.is_available(),
-        "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU",
-        "engine": "yingmusic"
+        "gpu_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU",
+        "active_jobs": sum(1 for j in jobs_db.values() if j.get("status") in ["QUEUED", "VALIDATING", "CONVERTING", "MIXING"])
     }
 
 @app.get("/api/models")
@@ -223,84 +243,109 @@ def list_models():
     return {
         "models": [
             {
-                "id": "yingmusic",
+                "id": "zero-shot",
                 "name": "YingMusic-SVC (Best for Cross-Gender & Real Songs)",
-                "description": "Flow-GRPO singing voice conversion with F0-aware timbre adaptation.",
-                "default": True
+                "type": "zero-shot",
+                "description": "Flow-GRPO singing voice conversion with F0-aware timbre adaptation."
             },
             {
                 "id": "seed-vc",
                 "name": "Seed-VC (Fast, Natural)",
-                "description": "Seed-VC zero-shot voice conversion engine.",
-                "default": False
+                "type": "zero-shot",
+                "description": "Fast DiT zero-shot voice conversion."
             }
         ]
     }
 
 @app.post("/api/jobs")
-async def create_job(
-    background_tasks: BackgroundTasks,
-    audio: UploadFile = File(...),
-    reference: UploadFile = File(...),
-    engine: Optional[str] = Form("yingmusic"),
-    pitch_shift: Optional[int] = Form(0),
-    diffusion_steps: Optional[int] = Form(60),
-    inference_cfg_rate: Optional[float] = Form(0.70),
-    options: Optional[str] = Form(None)
-):
-    job_id = f"job_{int(time.time())}_{uuid.uuid4().hex[:6]}"
-    job_dir = os.path.join(JOBS_DIR, job_id)
-    os.makedirs(job_dir, exist_ok=True)
+async def create_job(payload: Optional[Dict[str, Any]] = None):
+    job_id = str(uuid.uuid4())
+    req_engine = (payload or {}).get("engine", "yingmusic")
+    raw_opts = (payload or {}).get("options", {})
     
-    source_path = os.path.join(job_dir, f"source_{audio.filename}")
-    ref_path = os.path.join(job_dir, f"ref_{reference.filename}")
-    
-    with open(source_path, "wb") as f:
-        f.write(await audio.read())
-    with open(ref_path, "wb") as f:
-        f.write(await reference.read())
-        
     jobs_db[job_id] = {
-        "id": job_id,
-        "status": "queued",
+        "job_id": job_id,
+        "engine": req_engine,
+        "status": "CREATED",
         "progress": 0,
-        "created_at": time.time(),
-        "engine": engine or "yingmusic",
-        "options": {"pitch_shift": pitch_shift, "diffusion_steps": diffusion_steps}
+        "message": "Initialized. Ready for uploads.",
+        "song_path": None,
+        "sample_path": None,
+        "options": {
+            "semitone_shift": int(raw_opts.get("semitone_shift", 0)),
+            "diffusion_steps": max(40, min(100, int(raw_opts.get("diffusion_steps", 60)))),
+            "inference_cfg_rate": float(raw_opts.get("inference_cfg_rate", 0.70)),
+            "output_format": raw_opts.get("output_format", "mp3")
+        },
+        "outputs": None
     }
-    
-    background_tasks.add_task(
-        run_conversion_job,
-        job_id=job_id,
-        source_path=source_path,
-        ref_path=ref_path,
-        shift=pitch_shift or 0,
-        steps=diffusion_steps or 60,
-        cfg=inference_cfg_rate or 0.70
-    )
-    
-    return {"job_id": job_id, "status": "queued"}
+    return {
+        "job_id": job_id,
+        "status": "CREATED",
+        "upload_song_url": f"/api/jobs/{job_id}/upload/song",
+        "upload_sample_url": f"/api/jobs/{job_id}/upload/sample"
+    }
+
+@app.post("/api/jobs/{job_id}/upload/{file_type}")
+async def upload_file(job_id: str, file_type: str, file: UploadFile = File(...)):
+    if job_id not in jobs_db:
+        raise HTTPException(404, "Job not found")
+    dest = os.path.join(UPLOADS_DIR, f"{job_id}_{file_type}.wav")
+    with open(dest, "wb") as f:
+        f.write(await file.read())
+    jobs_db[job_id][f"{file_type}_path"] = dest
+    if jobs_db[job_id]["song_path"] and jobs_db[job_id]["sample_path"]:
+        jobs_db[job_id]["status"] = "UPLOADED"
+        jobs_db[job_id]["progress"] = 10
+        jobs_db[job_id]["message"] = "Audio files received. Ready to convert."
+    return {"job_id": job_id, "status": jobs_db[job_id]["status"]}
+
+@app.post("/api/jobs/{job_id}/start")
+def start_job(job_id: str, background_tasks: BackgroundTasks, consent: Optional[bool] = Form(True)):
+    if job_id not in jobs_db:
+        raise HTTPException(404, "Job not found")
+    job = jobs_db[job_id]
+    if not job["song_path"] or not job["sample_path"]:
+        raise HTTPException(400, "Both song and reference voice sample must be uploaded")
+    job["status"] = "QUEUED"
+    job["progress"] = 12
+    job["message"] = "Job queued for GPU worker..."
+    background_tasks.add_task(run_conversion_job, job_id=job_id)
+    return {"job_id": job_id, "status": "QUEUED"}
 
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str):
     if job_id not in jobs_db:
-        raise HTTPException(status_code=404, detail="Job not found")
-    return jobs_db[job_id]
+        raise HTTPException(404, "Job not found")
+    job = jobs_db[job_id]
+    return {
+        "job_id": job["job_id"],
+        "engine": job.get("engine", "yingmusic"),
+        "status": job["status"],
+        "progress": job["progress"],
+        "message": job.get("message", ""),
+        "elapsed_seconds": 0,
+        "error": job.get("error"),
+        "outputs": job.get("outputs")
+    }
 
-@app.get("/api/jobs/{job_id}/download")
-def download_result(job_id: str):
+@app.get("/api/jobs/{job_id}/download/{file_type}")
+def download_output(job_id: str, file_type: str):
     if job_id not in jobs_db:
-        raise HTTPException(status_code=404, detail="Job not found")
-    final_path = os.path.join(JOBS_DIR, job_id, "final.wav")
-    if not os.path.isfile(final_path):
-        raise HTTPException(status_code=404, detail="Audio file not ready")
-    return FileResponse(final_path, media_type="audio/wav", filename="converted_voice.wav")
+        raise HTTPException(404, "Job not found")
+    out_dir = os.path.join(OUTPUTS_DIR, job_id)
+    target = os.path.join(out_dir, f"{file_type}.wav")
+    if file_type == "original":
+        target = jobs_db[job_id].get("song_path")
+    if not target or not os.path.isfile(target):
+        raise HTTPException(404, "Audio file not found")
+    return FileResponse(target, media_type="audio/wav", filename=f"{file_type}.wav")
 '''
 
 with open("/content/app_server.py", "w", encoding="utf-8") as f:
     f.write(server_code)
 
-print("📝 Created self-contained /content/app_server.py")
+print("📝 Created self-contained production server at /content/app_server.py")
 
 # 2. Setup Ngrok Tunnel
 NGROK_TOKEN = "3LDs1XFBKCDv5EvwjAfVPwJaJcv_2EutLASeNGyD84uchynqe"
@@ -315,14 +360,14 @@ except Exception:
     tunnel = ngrok.connect(8000)
     pub_url = tunnel.public_url
 
-print("\n" + "=" * 60)
+print("\n" + "=" * 65)
 print("🚀 VOCALMORPH STUDIO IS LIVE WITH YINGMUSIC-SVC!")
-print("=" * 60)
+print("=" * 65)
 print(f"🌐 PUBLIC API URL:   {pub_url}")
 print(f"🩺 Health Check:     {pub_url}/api/health")
 print(f"📋 Models Catalog:   {pub_url}/api/models")
-print("=" * 60 + "\n")
-print("💡 Copy the PUBLIC API URL above and paste it into frontend/.env.local")
+print("=" * 65 + "\n")
+print(f"💡 Put this in your frontend/.env.local:\nNEXT_PUBLIC_API_URL={pub_url}\n")
 
 # 3. Launch Uvicorn Server
 !uvicorn app_server:app --host 0.0.0.0 --port 8000

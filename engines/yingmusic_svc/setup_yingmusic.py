@@ -79,18 +79,13 @@ def get_yingmusic_environment() -> Optional[Tuple[str, str]]:
         logger.info(f"📥 Preparing YingMusic-SVC inference framework in {target}...")
         cloned = False
 
-        # 1. Try official repo URL if published
-        try:
-            res = subprocess.run(["git", "clone", "https://github.com/GiantAILab/YingMusic-SVC.git", target], capture_output=True, text=True)
-            if res.returncode == 0 and os.path.isfile(os.path.join(target, "inference.py")):
-                cloned = True
-        except Exception:
-            pass
+        # Clean target directory if exists and doesn't contain inference.py
+        if os.path.exists(target) and not os.path.isfile(os.path.join(target, "inference.py")):
+            import shutil
+            shutil.rmtree(target, ignore_errors=True)
 
-        # 2. YingMusic-SVC uses the DiT rectified-flow inference architecture; clone base framework if repo not on GitHub
-        if not cloned:
-            logger.info("ℹ️ Cloning base DiT inference framework for YingMusic-SVC...")
-            subprocess.run(["git", "clone", "https://github.com/Plachtaa/seed-vc.git", target], check=True)
+        logger.info("📥 Cloning base DiT inference framework for YingMusic-SVC...")
+        subprocess.run(["git", "clone", "https://github.com/Plachtaa/seed-vc.git", target], check=True)
 
         repo_dir = os.path.abspath(target)
         patch_bigvgan(repo_dir)
