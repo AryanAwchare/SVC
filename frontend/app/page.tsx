@@ -14,13 +14,14 @@ import {
   startConversion,
   pollJobStatus,
   getAvailableModels,
+  EngineId,
   JobOptions,
   JobStatusResponse,
   VoiceModelInfo,
 } from '@/lib/api';
 
 export default function Home() {
-  const [engine, setEngine] = useState<'seed-vc' | 'rvc'>('seed-vc');
+  const [engine, setEngine] = useState<EngineId>('seed-vc');
   const [selectedModelId, setSelectedModelId] = useState<string>('zero-shot');
   const [availableModels, setAvailableModels] = useState<VoiceModelInfo[]>([]);
 
@@ -29,9 +30,12 @@ export default function Home() {
   const [consent, setConsent] = useState<boolean>(false);
   const [options, setOptions] = useState<JobOptions>({
     semitone_shift: 0,
-    diffusion_steps: 55,
+    diffusion_steps: 60,
+    inference_cfg_rate: 0.7,
     output_format: 'mp3',
-    rvc_index_rate: 0.75,
+    use_karaoke: true,
+    use_dereverb: false,
+    reference_type: 'singing',
   });
 
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
@@ -40,12 +44,57 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    getAvailableModels().then((models) => {
-      setAvailableModels(models);
+    getAvailableModels().then((catalog) => {
+      setAvailableModels(catalog.models);
+      if (!catalog.models.some((m) => m.id === selectedModelId)) {
+        setSelectedModelId('zero-shot');
+      }
     });
-  }, []);
+  }, [selectedModelId]);
 
-  const requiresVoiceSample = engine === 'seed-vc' || selectedModelId === 'custom_voice';
+  // Managed polling lifecycle with cleanup and error bailout
+  useEffect(() => {
+    if (!isProcessing || !activeJobId) return;
+
+    let cancelled = false;
+    let consecutiveFailures = 0;
+
+    const interval = setInterval(async () => {
+      try {
+        const status = await pollJobStatus(activeJobId);
+        if (cancelled) return;
+        consecutiveFailures = 0;
+        setJobStatus(status);
+
+        if (status.status === 'DONE') {
+          clearInterval(interval);
+          setIsProcessing(false);
+        } else if (status.status === 'FAILED') {
+          clearInterval(interval);
+          setIsProcessing(false);
+          setError(status.error || status.message || 'Conversion failed on GPU.');
+        }
+      } catch (err) {
+        consecutiveFailures += 1;
+        console.error('Polling error:', err);
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('HTTP 404') || consecutiveFailures >= 5) {
+          clearInterval(interval);
+          if (!cancelled) {
+            setIsProcessing(false);
+            setError('Lost connection to conversion job. Please check backend status and retry.');
+          }
+        }
+      }
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [isProcessing, activeJobId]);
+
+  const requiresVoiceSample = selectedModelId === 'zero-shot';
   const canSubmit =
     !!selectedSong &&
     consent &&
@@ -57,49 +106,26 @@ export default function Home() {
     if (requiresVoiceSample && !voiceSample) return;
 
     setError(null);
-    setIsProcessing(true);
     setJobStatus(null);
+    setIsProcessing(true);
 
     try {
-      // 1. Create Job record specifying hybrid engine & model
       const jobRes = await createConversionJob(options, engine, selectedModelId);
       const jId = jobRes.job_id;
       setActiveJobId(jId);
 
-      // 2. Upload Song File
       await uploadAudioFile(jId, 'song', selectedSong, selectedSong.name);
 
-      // 3. Upload Voice Sample if required
-      if (voiceSample) {
-        const sampleFilename = voiceSample instanceof File ? voiceSample.name : 'recorded_sample.wav';
+      if (requiresVoiceSample && voiceSample) {
+        const sampleFilename = voiceSample instanceof File ? voiceSample.name : 'recorded_sample.webm';
         await uploadAudioFile(jId, 'sample', voiceSample, sampleFilename);
       }
 
-      // 4. Start Pipeline on GPU
       await startConversion(jId, consent);
-
-      // 5. Poll status until finished
-      const pollInterval = setInterval(async () => {
-        try {
-          const status = await pollJobStatus(jId);
-          setJobStatus(status);
-
-          if (status.status === 'DONE') {
-            clearInterval(pollInterval);
-            setIsProcessing(false);
-          } else if (status.status === 'FAILED') {
-            clearInterval(pollInterval);
-            setIsProcessing(false);
-            setError(status.error || status.message || 'Conversion failed on GPU.');
-          }
-        } catch (e: any) {
-          console.error('Polling error:', e);
-        }
-      }, 2500);
-    } catch (err: any) {
+    } catch (err) {
       console.error('Job submission failed:', err);
       setIsProcessing(false);
-      setError(err.message || 'Could not connect to Colab GPU backend.');
+      setError(err instanceof Error ? err.message : 'Could not connect to backend server.');
     }
   };
 
@@ -113,39 +139,39 @@ export default function Home() {
     setError(null);
   };
 
+  const resolvedEngine = jobStatus?.engine_used || engine;
+
   return (
     <div className="min-h-screen bg-[#070b14] text-slate-100 flex flex-col justify-between">
       <div>
         <Header />
 
         <main className="max-w-4xl mx-auto px-4 py-8 sm:py-12">
-          {/* Hero Banner */}
           {!isProcessing && jobStatus?.status !== 'DONE' && (
             <div className="text-center mb-10">
               <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white mb-3">
                 Transform Any Song with{' '}
                 <span className="bg-clip-text text-transparent bg-gradient-to-r from-indigo-400 via-indigo-200 to-violet-400">
-                  Hybrid Voice AI
+                  Zero-Shot Voice AI
                 </span>
               </h2>
               <p className="text-sm sm:text-base text-slate-400 max-w-xl mx-auto">
                 {engine === 'seed-vc'
-                  ? 'Option A: Instant Zero-Shot Conversion. Record 15s to hear any track in your voice with zero waiting.'
-                  : 'Option B: Studio RVC Mode. Powered by trained neural models for 95%+ studio-grade vocal likeness.'}
+                  ? 'Seed-VC Mode: Fast 44.1 kHz Diffusion Transformer for natural same-gender vocal conversion.'
+                  : engine === 'hybrid-svc'
+                  ? 'Hybrid-SVC Mode: DDSP harmonic scaffold + DiT refinement for formant-locked singing.'
+                  : 'YingMusic-SVC Mode: Singing-tuned cross-gender timbre transfer with stronger leakage suppression.'}
               </p>
             </div>
           )}
 
-          {/* Workflow View 1: Configuration & Upload */}
           {!isProcessing && jobStatus?.status !== 'DONE' && (
             <div className="space-y-6">
-              {/* Step 1: Song File */}
               <SongUploader
                 onSongSelected={setSelectedSong}
                 selectedSong={selectedSong}
               />
 
-              {/* Step 2: Voice Reference (Adaptive depending on Engine & Model) */}
               {requiresVoiceSample ? (
                 <VoiceRecorder
                   onSampleReady={setVoiceSample}
@@ -154,9 +180,9 @@ export default function Home() {
               ) : (
                 <div className="p-5 rounded-2xl bg-violet-950/20 border border-violet-800/30 text-xs text-violet-300 flex items-center justify-between">
                   <div>
-                    <p className="font-semibold text-white">Using Pre-Trained Studio Voice</p>
+                    <p className="font-semibold text-white">Using Preset Vocal Target</p>
                     <p className="text-violet-400 mt-0.5">
-                      No recording required. This model has already been fine-tuned on hundreds of vocal takes.
+                      No recording required. Using preset voice reference from backend storage.
                     </p>
                   </div>
                   <span className="px-3 py-1 rounded-full bg-violet-500/20 text-violet-200 font-medium">
@@ -165,17 +191,9 @@ export default function Home() {
                 </div>
               )}
 
-              {/* Step 3: Engine Selection & Settings Panel */}
               <SettingsPanel
                 engine={engine}
-                onEngineChange={(eng) => {
-                  setEngine(eng);
-                  if (eng === 'rvc') {
-                    setSelectedModelId('custom_voice');
-                  } else {
-                    setSelectedModelId('zero-shot');
-                  }
-                }}
+                onEngineChange={setEngine}
                 selectedModelId={selectedModelId}
                 onModelIdChange={setSelectedModelId}
                 availableModels={availableModels}
@@ -195,7 +213,6 @@ export default function Home() {
             </div>
           )}
 
-          {/* Workflow View 2: Live Processing */}
           {isProcessing && (
             <ProgressCard
               status={jobStatus}
@@ -204,28 +221,45 @@ export default function Home() {
             />
           )}
 
-          {/* Workflow View 3: Completed Results & Comparison Player */}
           {!isProcessing && jobStatus?.status === 'DONE' && jobStatus.outputs && (
             <div>
               <div className="text-center mb-8">
                 <span className="text-xs font-semibold px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  Conversion Complete • {engine === 'seed-vc' ? 'Seed-VC 44.1kHz DiT' : 'Studio RVC v2'}
+                  Conversion Complete •{' '}
+                  {resolvedEngine === 'yingmusic'
+                    ? 'YingMusic-SVC'
+                    : resolvedEngine === 'hybrid-svc'
+                    ? 'Hybrid-SVC (DDSP + DiT)'
+                    : 'Seed-VC 44.1kHz DiT'}
+                  {typeof jobStatus.applied_shift === 'number' && jobStatus.applied_shift !== 0
+                    ? ` • Shift ${jobStatus.applied_shift > 0 ? `+${jobStatus.applied_shift}` : jobStatus.applied_shift} st`
+                    : ''}
                 </span>
                 <h3 className="text-2xl font-bold text-white mt-2">Listen & Compare</h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Seamlessly toggle between the original lead vocal and your AI-rendered mix.
+                  Seamlessly toggle between the original song and your AI-rendered mix.
                 </p>
               </div>
+
+              {jobStatus.warnings && jobStatus.warnings.length > 0 && (
+                <div className="mb-6 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs space-y-1">
+                  {jobStatus.warnings.map((w, i) => (
+                    <p key={i}>{w}</p>
+                  ))}
+                </div>
+              )}
 
               <ABPlayer
                 originalUrl={jobStatus.outputs.original_song_url}
                 convertedUrl={jobStatus.outputs.final_mix_url}
+                engineUsed={resolvedEngine}
               />
 
               <DownloadCard
                 jobId={jobStatus.job_id}
                 finalMixUrl={jobStatus.outputs.final_mix_url}
                 vocalsUrl={jobStatus.outputs.vocals_url}
+                outputFormat={jobStatus.output_format || options.output_format}
                 onReset={resetAll}
               />
             </div>
@@ -233,10 +267,9 @@ export default function Home() {
         </main>
       </div>
 
-      {/* Footer */}
       <footer className="border-t border-slate-900 bg-slate-950/80 py-6 text-center text-xs text-slate-500">
         <p>
-          VocalMorph • Hybrid Engine (Seed-VC Zero-Shot + Studio RVC v2) & Demucs FT • For research & creative use.
+          VocalMorph • Seed-VC & YingMusic-SVC • BS-RoFormer / Demucs FT • For research & creative use.
         </p>
       </footer>
     </div>

@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { checkBackendHealth, HealthResponse, API_BASE_URL } from '@/lib/api';
-import { Mic2, Radio, Sparkles, Cpu } from 'lucide-react';
+import { checkBackendHealth, HealthResponse } from '@/lib/api';
+import { Mic2, Radio, Sparkles } from 'lucide-react';
 
 export default function Header() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -17,7 +17,7 @@ export default function Header() {
           setHealth(h);
           setOnline(true);
         }
-      } catch (e) {
+      } catch {
         if (isMounted) {
           setOnline(false);
         }
@@ -43,14 +43,13 @@ export default function Header() {
               <h1 className="text-xl font-bold tracking-tight text-white">VocalMorph</h1>
               <span className="text-[10px] font-semibold tracking-wider px-2.5 py-0.5 rounded-full bg-gradient-to-r from-indigo-500/10 to-violet-500/10 text-indigo-300 border border-indigo-500/20 flex items-center gap-1">
                 <Sparkles className="w-3 h-3 text-indigo-400" />
-                Hybrid (Zero-Shot + RVC)
+                Seed-VC + YingMusic-SVC
               </span>
             </div>
-            <p className="text-xs text-slate-400">Singing Voice Conversion & Demucs Separation</p>
+            <p className="text-xs text-slate-400">Zero-Shot Singing Voice Conversion & BS-RoFormer Separation</p>
           </div>
         </div>
 
-        {/* Backend Status indicator */}
         <div className="flex items-center gap-2 text-xs px-3 py-1.5 rounded-full bg-slate-800/80 border border-slate-700">
           <Radio className={`w-3.5 h-3.5 ${online ? 'text-emerald-400 animate-pulse' : 'text-rose-400'}`} />
           <span className="text-slate-300">
@@ -58,8 +57,11 @@ export default function Header() {
               'Checking backend...'
             ) : online ? (
               <span>
-                Colab GPU:{' '}
-                <strong className="text-emerald-400 font-semibold">{health?.gpu_name || 'Active'}</strong>
+                Worker:{' '}
+                <strong className="text-emerald-400 font-semibold">
+                  {health?.gpu_name || 'Active'}
+                  {health?.gpu_available ? ` (${health.free_vram_gb} GB free)` : ''}
+                </strong>
               </span>
             ) : (
               <span className="text-rose-400 font-medium">Backend Offline</span>

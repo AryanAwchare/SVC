@@ -11,10 +11,17 @@ interface ProgressCardProps {
 }
 
 export default function ProgressCard({ status, error, onRetry }: ProgressCardProps) {
+  const engineLabel =
+    status?.engine === 'yingmusic'
+      ? 'YingMusic-SVC Voice Conversion'
+      : status?.engine === 'hybrid-svc'
+      ? 'Hybrid-SVC (DDSP + DiT) Conversion'
+      : 'Seed-VC Voice Conversion';
+
   const stages = [
-    { key: 'VALIDATING', label: 'Validating Audio', minProgress: 5 },
+    { key: 'VALIDATING', label: 'Validating & Cleaning Audio', minProgress: 5 },
     { key: 'SEPARATING', label: 'Separating Lead Vocals', minProgress: 20 },
-    { key: 'CONVERTING', label: status?.engine === 'rvc' ? 'Studio RVC Neural Conversion' : 'Seed-VC Voice Conversion', minProgress: 45 },
+    { key: 'CONVERTING', label: engineLabel, minProgress: 45 },
     { key: 'MIXING', label: 'Remixing & EBU-R128 Mastering', minProgress: 85 },
     { key: 'DONE', label: 'Completed', minProgress: 100 },
   ];
@@ -36,14 +43,13 @@ export default function ProgressCard({ status, error, onRetry }: ProgressCardPro
         </h3>
         <p className="text-xs text-slate-400 mt-1">
           {!error
-            ? status?.message || 'Processing audio on Google Colab GPU'
+            ? status?.message || 'Processing audio on backend worker...'
             : error}
         </p>
       </div>
 
       {!error ? (
         <>
-          {/* Progress Bar */}
           <div className="w-full bg-slate-950 rounded-full h-3 p-0.5 border border-slate-800 mb-6 overflow-hidden">
             <div
               className="bg-gradient-to-r from-indigo-500 to-violet-500 h-full rounded-full transition-all duration-500 ease-out shadow-sm shadow-indigo-500/50"
@@ -51,7 +57,6 @@ export default function ProgressCard({ status, error, onRetry }: ProgressCardPro
             />
           </div>
 
-          {/* Stepper */}
           <div className="space-y-3">
             {stages.map((st, idx) => {
               const isPast = currentProgress > st.minProgress;
@@ -86,9 +91,21 @@ export default function ProgressCard({ status, error, onRetry }: ProgressCardPro
             })}
           </div>
 
+          {status?.warnings && status.warnings.length > 0 && (
+            <div className="mt-5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-[11px] space-y-1">
+              {status.warnings.map((w, i) => (
+                <p key={i}>{w}</p>
+              ))}
+            </div>
+          )}
+
           <div className="mt-8 pt-4 border-t border-slate-800/80 flex justify-between text-xs text-slate-500">
             <span>Elapsed: {status?.elapsed_seconds || 0}s</span>
-            <span>Running on Colab GPU</span>
+            <span>
+              {typeof status?.applied_shift === 'number' && status.applied_shift !== 0
+                ? `Key Shift: ${status.applied_shift > 0 ? `+${status.applied_shift}` : status.applied_shift} st`
+                : 'Backend Worker'}
+            </span>
           </div>
         </>
       ) : (
@@ -97,6 +114,7 @@ export default function ProgressCard({ status, error, onRetry }: ProgressCardPro
             {error}
           </p>
           <button
+            type="button"
             onClick={onRetry}
             className="px-6 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold transition-colors"
           >

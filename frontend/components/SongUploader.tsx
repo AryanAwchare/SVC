@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
-import { Music, UploadCloud, X, Play, Pause } from 'lucide-react';
+import React, { useRef, useState, useEffect } from 'react';
+import { UploadCloud, X, Play, Pause } from 'lucide-react';
 
 interface SongUploaderProps {
   onSongSelected: (file: File | null) => void;
@@ -10,15 +10,29 @@ interface SongUploaderProps {
 
 export default function SongUploader({ onSongSelected, selectedSong }: SongUploaderProps) {
   const [duration, setDuration] = useState<number | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    if (!selectedSong) {
+      setPreviewUrl(null);
+      setIsPlaying(false);
+      return;
+    }
+    const url = URL.createObjectURL(selectedSong);
+    setPreviewUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [selectedSong]);
+
   const handleFile = (file: File) => {
     setError(null);
     if (!file.type.startsWith('audio/') && !file.name.match(/\.(mp3|wav|flac|m4a|ogg)$/i)) {
-      setError('Please select a valid audio file (.mp3, .wav, .flac, .m4a)');
+      setError('Please select a valid audio file (.mp3, .wav, .flac, .m4a, .ogg)');
       return;
     }
 
@@ -27,18 +41,23 @@ export default function SongUploader({ onSongSelected, selectedSong }: SongUploa
       return;
     }
 
-    // Inspect duration
-    const url = URL.createObjectURL(file);
-    const tempAudio = new Audio(url);
+    const probeUrl = URL.createObjectURL(file);
+    const tempAudio = new Audio(probeUrl);
     tempAudio.onloadedmetadata = () => {
-      if (tempAudio.duration > 360) {
+      const dur = tempAudio.duration;
+      URL.revokeObjectURL(probeUrl);
+      if (dur > 360) {
         setError('Song duration exceeds 6 minutes. Please choose a shorter track.');
         onSongSelected(null);
         setDuration(null);
       } else {
-        setDuration(tempAudio.duration);
+        setDuration(dur);
         onSongSelected(file);
       }
+    };
+    tempAudio.onerror = () => {
+      URL.revokeObjectURL(probeUrl);
+      setError('Could not read audio file metadata. Please choose another file.');
     };
   };
 
@@ -55,8 +74,7 @@ export default function SongUploader({ onSongSelected, selectedSong }: SongUploa
       audioRef.current.pause();
       setIsPlaying(false);
     } else {
-      audioRef.current.play();
-      setIsPlaying(true);
+      audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
     }
   };
 
@@ -86,8 +104,13 @@ export default function SongUploader({ onSongSelected, selectedSong }: SongUploa
             type="file"
             ref={fileInputRef}
             className="hidden"
-            accept="audio/*,.mp3,.wav,.flac,.m4a"
-            onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])}
+            accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg"
+            onChange={(e) => {
+              if (e.target.files?.[0]) {
+                handleFile(e.target.files[0]);
+              }
+              e.target.value = '';
+            }}
           />
           <div className="h-12 w-12 rounded-full bg-slate-800 group-hover:bg-indigo-600/20 transition-colors flex items-center justify-center mb-3 text-slate-400 group-hover:text-indigo-400">
             <UploadCloud className="w-6 h-6" />
@@ -101,6 +124,7 @@ export default function SongUploader({ onSongSelected, selectedSong }: SongUploa
         <div className="p-4 rounded-xl bg-slate-800/60 border border-slate-700 flex items-center justify-between">
           <div className="flex items-center gap-3 min-w-0">
             <button
+              type="button"
               onClick={togglePreview}
               className="h-10 w-10 rounded-full bg-indigo-600 hover:bg-indigo-500 transition-colors flex items-center justify-center text-white shrink-0 shadow-md shadow-indigo-600/30"
             >
@@ -113,14 +137,17 @@ export default function SongUploader({ onSongSelected, selectedSong }: SongUploa
                 {duration ? ` • ${formatTime(duration)}` : ''}
               </p>
             </div>
-            <audio
-              ref={audioRef}
-              src={selectedSong ? URL.createObjectURL(selectedSong) : undefined}
-              onEnded={() => setIsPlaying(false)}
-            />
+            {previewUrl && (
+              <audio
+                ref={audioRef}
+                src={previewUrl}
+                onEnded={() => setIsPlaying(false)}
+              />
+            )}
           </div>
 
           <button
+            type="button"
             onClick={() => {
               if (audioRef.current) audioRef.current.pause();
               setIsPlaying(false);

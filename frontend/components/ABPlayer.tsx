@@ -2,14 +2,15 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { Play, Pause, Volume2, VolumeX, Sparkles, Music2, Loader2, AlertCircle } from 'lucide-react';
-import { API_BASE_URL } from '@/lib/api';
+import { API_BASE_URL, EngineId } from '@/lib/api';
 
 interface ABPlayerProps {
   originalUrl: string;
   convertedUrl: string;
+  engineUsed?: EngineId | null;
 }
 
-export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
+export default function ABPlayer({ originalUrl, convertedUrl, engineUsed }: ABPlayerProps) {
   const [activeTrack, setActiveTrack] = useState<'original' | 'converted'>('converted');
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -17,15 +18,15 @@ export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
   const [volume, setVolume] = useState(0.85);
   const [isMuted, setIsMuted] = useState(false);
 
-  // Blob URLs to bypass ngrok browser warning
   const [originalBlobUrl, setOriginalBlobUrl] = useState<string | null>(null);
   const [convertedBlobUrl, setConvertedBlobUrl] = useState<string | null>(null);
   const [isLoadingBlobs, setIsLoadingBlobs] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const pendingSeekRef = useRef<number | null>(null);
+  const resumeAfterSwitchRef = useRef<boolean>(false);
 
-  // Fetch audio files as Blobs using the ngrok-skip-browser-warning header
   useEffect(() => {
     let isMounted = true;
     let origBlob: string | null = null;
@@ -40,12 +41,8 @@ export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
         const fullConv = convertedUrl.startsWith('http') ? convertedUrl : `${API_BASE_URL}${convertedUrl}`;
 
         const [resOrig, resConv] = await Promise.all([
-          fetch(fullOrig, {
-            headers: { 'ngrok-skip-browser-warning': 'true' },
-          }),
-          fetch(fullConv, {
-            headers: { 'ngrok-skip-browser-warning': 'true' },
-          }),
+          fetch(fullOrig, { headers: { 'ngrok-skip-browser-warning': 'true' } }),
+          fetch(fullConv, { headers: { 'ngrok-skip-browser-warning': 'true' } }),
         ]);
 
         if (!resOrig.ok || !resConv.ok) {
@@ -65,7 +62,7 @@ export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
           setConvertedBlobUrl(convBlob);
           setIsLoadingBlobs(false);
         }
-      } catch (err: any) {
+      } catch (err) {
         console.error('Audio loading error:', err);
         if (isMounted) {
           setLoadError('Could not load audio streams. Please check your network connection.');
@@ -83,22 +80,11 @@ export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
     };
   }, [originalUrl, convertedUrl]);
 
-  // Switch between tracks while preserving exact playback position
   const switchTrack = (target: 'original' | 'converted') => {
     if (target === activeTrack) return;
-    const currentPos = audioRef.current?.currentTime || 0;
-    const wasPlaying = isPlaying;
-
+    pendingSeekRef.current = audioRef.current?.currentTime || 0;
+    resumeAfterSwitchRef.current = isPlaying;
     setActiveTrack(target);
-
-    setTimeout(() => {
-      if (audioRef.current) {
-        audioRef.current.currentTime = currentPos;
-        if (wasPlaying) {
-          audioRef.current.play().catch(() => {});
-        }
-      }
-    }, 50);
   };
 
   const togglePlay = () => {
@@ -107,11 +93,10 @@ export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
       audioRef.current.pause();
       setIsPlaying(false);
     } else {
-      audioRef.current.play().then(() => {
-        setIsPlaying(true);
-      }).catch((err) => {
-        console.warn('Playback blocked or failed:', err);
-      });
+      audioRef.current
+        .play()
+        .then(() => setIsPlaying(true))
+        .catch((err) => console.warn('Playback blocked or failed:', err));
     }
   };
 
@@ -122,8 +107,16 @@ export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
   };
 
   const handleLoadedMetadata = () => {
-    if (audioRef.current) {
-      setDuration(audioRef.current.duration);
+    const el = audioRef.current;
+    if (!el) return;
+    setDuration(el.duration);
+    if (pendingSeekRef.current !== null) {
+      el.currentTime = Math.min(pendingSeekRef.current, el.duration || pendingSeekRef.current);
+      pendingSeekRef.current = null;
+    }
+    if (resumeAfterSwitchRef.current) {
+      resumeAfterSwitchRef.current = false;
+      el.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
     }
   };
 
@@ -149,23 +142,27 @@ export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
   }, [volume, isMuted]);
 
   const currentAudioSource = activeTrack === 'converted' ? convertedBlobUrl : originalBlobUrl;
+  const engineLabel =
+    engineUsed === 'yingmusic'
+      ? 'YingMusic-SVC'
+      : engineUsed === 'hybrid-svc'
+      ? 'Hybrid-SVC (DDSP + DiT)'
+      : 'Seed-VC 44.1kHz';
 
   return (
     <div className="bg-gradient-to-b from-slate-900/90 to-slate-950/90 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl backdrop-blur-md">
-      {currentAudioSource && (
-        <audio
-          ref={audioRef}
-          src={currentAudioSource}
-          onTimeUpdate={handleTimeUpdate}
-          onLoadedMetadata={handleLoadedMetadata}
-          onEnded={() => setIsPlaying(false)}
-        />
-      )}
+      <audio
+        ref={audioRef}
+        src={currentAudioSource || undefined}
+        onTimeUpdate={handleTimeUpdate}
+        onLoadedMetadata={handleLoadedMetadata}
+        onEnded={() => setIsPlaying(false)}
+      />
 
-      {/* A / B Selector Switch */}
       <div className="flex justify-center mb-8">
         <div className="bg-slate-950 p-1.5 rounded-2xl border border-slate-800 flex gap-2 shadow-inner">
           <button
+            type="button"
             onClick={() => switchTrack('original')}
             className={`flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-xs transition-all ${
               activeTrack === 'original'
@@ -174,10 +171,11 @@ export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
             }`}
           >
             <Music2 className="w-4 h-4" />
-            <span>Original Lead Vocal</span>
+            <span>Original Track</span>
           </button>
 
           <button
+            type="button"
             onClick={() => switchTrack('converted')}
             className={`flex items-center gap-2 px-6 py-2.5 rounded-xl font-semibold text-xs transition-all ${
               activeTrack === 'converted'
@@ -191,15 +189,13 @@ export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
         </div>
       </div>
 
-      {/* Loading Blobs State */}
       {isLoadingBlobs && (
         <div className="flex items-center justify-center gap-3 py-4 mb-4 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-xs font-medium">
           <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
-          <span>Buffering high-fidelity audio streams from GPU...</span>
+          <span>Buffering high-fidelity audio streams...</span>
         </div>
       )}
 
-      {/* Error State */}
       {loadError && (
         <div className="flex items-center justify-center gap-2 py-3 mb-4 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs">
           <AlertCircle className="w-4 h-4 text-rose-400" />
@@ -207,7 +203,6 @@ export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
         </div>
       )}
 
-      {/* Scrubber Timeline */}
       <div className="mb-6">
         <input
           type="range"
@@ -225,11 +220,10 @@ export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
         </div>
       </div>
 
-      {/* Controls Bar */}
       <div className="flex items-center justify-between">
-        {/* Play/Pause */}
         <div className="flex items-center gap-4">
           <button
+            type="button"
             onClick={togglePlay}
             disabled={isLoadingBlobs || !!loadError}
             className="h-14 w-14 rounded-full bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:cursor-not-allowed transition-transform active:scale-95 shadow-xl shadow-indigo-600/30 flex items-center justify-center text-white"
@@ -248,23 +242,19 @@ export default function ABPlayer({ originalUrl, convertedUrl }: ABPlayerProps) {
             </p>
             <p className="text-xs text-slate-400">
               {activeTrack === 'converted'
-                ? 'Seed-VC 44.1kHz • Normalized to -14 LUFS'
-                : 'Original vocal stem & mix'}
+                ? `${engineLabel} • Normalized to -14 LUFS`
+                : 'Original song mix'}
             </p>
           </div>
         </div>
 
-        {/* Volume */}
         <div className="hidden sm:flex items-center gap-2">
           <button
+            type="button"
             onClick={() => setIsMuted(!isMuted)}
             className="text-slate-400 hover:text-white p-2"
           >
-            {isMuted || volume === 0 ? (
-              <VolumeX className="w-4 h-4" />
-            ) : (
-              <Volume2 className="w-4 h-4" />
-            )}
+            {isMuted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
           </button>
           <input
             type="range"

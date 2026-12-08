@@ -53,6 +53,11 @@ def execute_yingmusic(
     **kwargs
 ) -> str:
     """Runs YingMusic-SVC inference using isolated subprocess."""
+    if not reference_path or not os.path.isfile(reference_path):
+        raise ValueError(f"Valid reference audio required. Found: {reference_path}")
+    if not vocals_path or not os.path.isfile(vocals_path):
+        raise ValueError(f"Valid vocal audio required. Found: {vocals_path}")
+
     env_info = get_yingmusic_environment()
     if env_info is None:
         raise RuntimeError("YingMusic-SVC is not available. Please try Seed-VC.")
@@ -64,6 +69,8 @@ def execute_yingmusic(
     abs_out = os.path.abspath(output_dir)
 
     infer_py, script_text = inspect_entrypoint(repo_dir)
+    if not os.path.isfile(infer_py):
+        raise RuntimeError(f"YingMusic-SVC entrypoint not found in {repo_dir}")
 
     src_flag = "--source"
     ref_flag = "--reference" if "--reference" in script_text else "--target"
@@ -94,7 +101,8 @@ def execute_yingmusic(
 
     sub_env = os.environ.copy()
     sub_env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
-    sub_env["PYTHONPATH"] = f"{repo_dir}:{sub_env.get('PYTHONPATH', '')}"
+    existing_pp = sub_env.get("PYTHONPATH", "")
+    sub_env["PYTHONPATH"] = f"{repo_dir}{os.pathsep}{existing_pp}" if existing_pp else repo_dir
 
     logger.info(f"[YingMusic-SVC CMD]: {' '.join(cmd)}")
     try:
@@ -119,10 +127,11 @@ def execute_yingmusic(
         import soundfile as sf
         import numpy as np
         y_test, _ = sf.read(out_file)
-        if np.isnan(y_test).any() or np.mean(y_test**2) < 1e-5:
-            raise RuntimeError("YingMusic-SVC produced silent or invalid audio output.")
     except Exception as e:
-        logger.debug(f"Audio inspection notice: {e}")
+        raise RuntimeError(f"YingMusic-SVC output could not be read: {e}") from e
+
+    if y_test.size == 0 or np.isnan(y_test).any() or np.mean(y_test**2) < 1e-5:
+        raise RuntimeError("YingMusic-SVC produced silent or invalid audio output.")
 
     return out_file
 

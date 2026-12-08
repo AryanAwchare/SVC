@@ -16,7 +16,7 @@ header_md = """# 🎙️ VocalMorph Studio: Production Singing Voice Conversion 
 """
 
 cell1_md = "### **Cell 1: Environment Verification & Base Requirements**\nInstalls FFmpeg, Rubber Band, Demucs, and FastAPI."
-cell1_code = """# Cell 1: Environment Verification & Base Requirements Installation
+cell1_code = r"""# Cell 1: Environment Verification & Base Requirements Installation
 import os
 import sys
 import shutil

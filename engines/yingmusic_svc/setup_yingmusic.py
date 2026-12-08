@@ -72,20 +72,39 @@ def get_yingmusic_environment() -> Optional[Tuple[str, str]]:
             break
 
     if repo_dir is None:
+        import shutil
         target = os.path.abspath("engines/yingmusic_svc/repo")
         if os.path.exists("/content"):
             target = "/content/YingMusic-SVC"
 
         logger.info(f"📥 Preparing YingMusic-SVC inference framework in {target}...")
-        cloned = False
 
-        # Clean target directory if exists and doesn't contain inference.py
-        if os.path.exists(target) and not os.path.isfile(os.path.join(target, "inference.py")):
-            import shutil
+        def has_entrypoint(d: str) -> bool:
+            return os.path.isfile(os.path.join(d, "inference.py")) or os.path.isfile(os.path.join(d, "infer.py"))
+
+        # Clean target directory if exists and doesn't contain a valid entrypoint
+        if os.path.exists(target) and not has_entrypoint(target):
             shutil.rmtree(target, ignore_errors=True)
 
-        logger.info("📥 Cloning base DiT inference framework for YingMusic-SVC...")
-        subprocess.run(["git", "clone", "https://github.com/Plachtaa/seed-vc.git", target], check=True)
+        cloned = False
+        # 1. Try official GiantAILab/YingMusic-SVC repository first
+        try:
+            res = subprocess.run(
+                ["git", "clone", "https://github.com/GiantAILab/YingMusic-SVC.git", target],
+                capture_output=True, text=True, timeout=180
+            )
+            if res.returncode == 0 and has_entrypoint(target):
+                cloned = True
+            else:
+                shutil.rmtree(target, ignore_errors=True)
+        except Exception as e:
+            logger.warning(f"Official YingMusic-SVC clone notice: {e}")
+            shutil.rmtree(target, ignore_errors=True)
+
+        # 2. Fallback to Seed-VC DiT base framework if official clone failed
+        if not cloned:
+            logger.info("📥 Cloning base DiT inference framework for YingMusic-SVC...")
+            subprocess.run(["git", "clone", "https://github.com/Plachtaa/seed-vc.git", target], check=True)
 
         repo_dir = os.path.abspath(target)
         patch_bigvgan(repo_dir)

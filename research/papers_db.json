@@ -1,0 +1,115 @@
+[
+  {
+    "paper_id": "seed-vc",
+    "title": "Zero-shot Voice Conversion with Diffusion Transformers",
+    "venue_or_arxiv": "arXiv:2411.09943",
+    "year": 2024,
+    "target_failure_modes": ["timbre_leakage", "weak_zero_shot_timbre", "training_inference_mismatch"],
+    "contract": {
+      "input_sr_hz": 44100,
+      "output_sr_hz": 44100,
+      "requires_f0": true,
+      "requires_speaker_embedding": true,
+      "uses_discrete_content_tokens": false,
+      "uses_ddsp_prior": false,
+      "uses_rl_alignment": false
+    },
+    "core_mechanisms": [
+      "In-context Diffusion Transformer over full reference speech/singing context",
+      "External timbre shifter during training to enforce speaker disentanglement",
+      "F0 conditioning for singing voice conversion"
+    ],
+    "key_losses": ["Diffusion / flow-matching velocity loss"],
+    "known_limitations": ["reverb_bleed", "cross_gender_formant_drift", "high_frequency_smoothing"]
+  },
+  {
+    "paper_id": "yingmusic-svc",
+    "title": "YingMusic-SVC: Real-World Robust Zero-Shot Singing Voice Conversion with Flow-GRPO and Singing-Specific Inductive Biases",
+    "venue_or_arxiv": "arXiv:2512.04793",
+    "year": 2025,
+    "target_failure_modes": ["harmony_interference", "high_frequency_smoothing", "real_song_degradation", "f0_expression_errors"],
+    "contract": {
+      "input_sr_hz": 44100,
+      "output_sr_hz": 44100,
+      "requires_f0": true,
+      "requires_speaker_embedding": true,
+      "uses_discrete_content_tokens": false,
+      "uses_ddsp_prior": false,
+      "uses_rl_alignment": true
+    },
+    "core_mechanisms": [
+      "Three-stage CPT + Robust SFT + Flow-GRPO reinforcement learning",
+      "Song-tuned RVC timbre shifter",
+      "F0-aware timbre adaptor"
+    ],
+    "key_losses": ["Energy-balanced rectified flow matching loss", "Flow-GRPO perceptual/alignment reward"],
+    "known_limitations": ["no_explicit_ddsp_harmonic_scaffold", "no_joint_instrumental_key_coupling"]
+  },
+  {
+    "paper_id": "hq-svc",
+    "title": "HQ-SVC: Towards High-Quality Zero-Shot Singing Voice Conversion in Low-Resource Scenarios",
+    "venue_or_arxiv": "AAAI 2026",
+    "year": 2026,
+    "target_failure_modes": ["cross_gender_formant_drift", "timbre_pitch_coupling", "low_resource_degradation"],
+    "contract": {
+      "input_sr_hz": 44100,
+      "output_sr_hz": 44100,
+      "requires_f0": true,
+      "requires_speaker_embedding": true,
+      "uses_discrete_content_tokens": true,
+      "uses_ddsp_prior": true,
+      "uses_rl_alignment": false
+    },
+    "core_mechanisms": [
+      "Decoupled codec for intermediate content vs speaker extraction",
+      "Enhanced Voice Adaptation (EVA) module",
+      "Dedicated Speaker-F0 Predictor",
+      "DDSP + diffusion progressive acoustic/formant refinement"
+    ],
+    "key_losses": ["Speaker consistency loss", "DDSP + diffusion reconstruction loss"],
+    "known_limitations": ["no_flow_grpo_mix_reward", "reverb_bleed"]
+  },
+  {
+    "paper_id": "knn-svc",
+    "title": "kNN-SVC: Robust Zero-Shot Singing Voice Conversion with Additive Synthesis and Concatenation Smoothness Optimization",
+    "venue_or_arxiv": "ICASSP 2025",
+    "year": 2025,
+    "target_failure_modes": ["cross_gender_formant_drift", "harmonic_ringing_artifacts"],
+    "contract": {
+      "input_sr_hz": 16000,
+      "output_sr_hz": 44100,
+      "requires_f0": true,
+      "requires_speaker_embedding": false,
+      "uses_discrete_content_tokens": false,
+      "uses_ddsp_prior": true,
+      "uses_rl_alignment": false
+    },
+    "core_mechanisms": [
+      "Bijection between WavLM features, F0 contours, and spectral envelopes",
+      "Explicit additive synthesis separating harmonics from timbral retrieval"
+    ],
+    "key_losses": ["Concatenation smoothness optimization"],
+    "known_limitations": ["concatenation_dryness", "sample_rate_16k_feature_bottleneck"]
+  },
+  {
+    "paper_id": "samoye",
+    "title": "SAMOYE: Zero-Shot Singing Voice Conversion Model Based on Feature Disentanglement",
+    "venue_or_arxiv": "ICLR 2025 (OpenReview)",
+    "year": 2025,
+    "target_failure_modes": ["timbre_leakage", "cross_domain_formant_shift"],
+    "contract": {
+      "input_sr_hz": 44100,
+      "output_sr_hz": 44100,
+      "requires_f0": true,
+      "requires_speaker_embedding": true,
+      "uses_discrete_content_tokens": true,
+      "uses_ddsp_prior": false,
+      "uses_rl_alignment": false
+    },
+    "core_mechanisms": [
+      "Whisper-VITS feature disentanglement separating mel formants and F0 distributions"
+    ],
+    "key_losses": ["Adversarial + VITS variational reconstruction loss"],
+    "known_limitations": ["no_flow_grpo_mix_reward"]
+  }
+]

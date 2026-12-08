@@ -290,6 +290,8 @@ async def create_job(payload: Optional[Dict[str, Any]] = None):
 async def upload_file(job_id: str, file_type: str, file: UploadFile = File(...)):
     if job_id not in jobs_db:
         raise HTTPException(404, "Job not found")
+    if file_type not in ("song", "sample"):
+        raise HTTPException(400, "file_type must be 'song' or 'sample'")
     dest = os.path.join(UPLOADS_DIR, f"{job_id}_{file_type}.wav")
     with open(dest, "wb") as f:
         f.write(await file.read())
@@ -348,7 +350,9 @@ with open("/content/app_server.py", "w", encoding="utf-8") as f:
 print("📝 Created self-contained production server at /content/app_server.py")
 
 # 2. Setup Ngrok Tunnel
-NGROK_TOKEN = "3LDs1XFBKCDv5EvwjAfVPwJaJcv_2EutLASeNGyD84uchynqe"
+NGROK_TOKEN = os.environ.get("NGROK_AUTHTOKEN", "")
+if not NGROK_TOKEN:
+    raise RuntimeError("Set NGROK_AUTHTOKEN in environment before launching ngrok.")
 ngrok.kill()
 time.sleep(1)
 ngrok.set_auth_token(NGROK_TOKEN)

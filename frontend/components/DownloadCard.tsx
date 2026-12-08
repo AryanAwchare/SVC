@@ -8,6 +8,7 @@ interface DownloadCardProps {
   jobId: string;
   finalMixUrl: string;
   vocalsUrl: string;
+  outputFormat?: 'mp3' | 'wav';
   onReset: () => void;
 }
 
@@ -15,11 +16,15 @@ export default function DownloadCard({
   jobId,
   finalMixUrl,
   vocalsUrl,
+  outputFormat = 'mp3',
   onReset,
 }: DownloadCardProps) {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleted, setDeleted] = useState(false);
   const [downloading, setDownloading] = useState<'mix' | 'vocals' | null>(null);
+
+  const ext = outputFormat === 'wav' ? 'wav' : 'mp3';
+  const extUpper = ext.toUpperCase();
 
   const handleDownload = async (url: string, filename: string, type: 'mix' | 'vocals') => {
     const fullUrl = url.startsWith('http') ? url : `${API_BASE_URL}${url}`;
@@ -60,7 +65,7 @@ export default function DownloadCard({
       setTimeout(() => {
         onReset();
       }, 1500);
-    } catch (e) {
+    } catch {
       alert('Could not delete files from server.');
       setIsDeleting(false);
     }
@@ -71,12 +76,12 @@ export default function DownloadCard({
       <h4 className="text-sm font-semibold text-white mb-4">Export & Downloads</h4>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
-        {/* Full Mix Download */}
         <button
+          type="button"
           onClick={() =>
             handleDownload(
               finalMixUrl,
-              `vocalmorph_${jobId.slice(0, 8)}_full_mix.mp3`,
+              `vocalmorph_${jobId.slice(0, 8)}_full_mix.${ext}`,
               'mix'
             )
           }
@@ -88,11 +93,11 @@ export default function DownloadCard({
           ) : (
             <Download className="w-4 h-4" />
           )}
-          <span>{downloading === 'mix' ? 'Saving MP3...' : 'Download Full Song (MP3)'}</span>
+          <span>{downloading === 'mix' ? `Saving ${extUpper}...` : `Download Full Song (${extUpper})`}</span>
         </button>
 
-        {/* Vocals Stem Download */}
         <button
+          type="button"
           onClick={() =>
             handleDownload(
               vocalsUrl,
@@ -112,14 +117,14 @@ export default function DownloadCard({
         </button>
       </div>
 
-      {/* Expiration Notice & Privacy Wipe */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-4 border-t border-slate-800 text-xs text-slate-400">
         <p className="text-center sm:text-left">
-          Files are automatically deleted from Colab storage after 24 hours.
+          Files are automatically purged from server storage after 24 hours.
         </p>
 
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={onReset}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition-colors"
           >
@@ -128,6 +133,7 @@ export default function DownloadCard({
           </button>
 
           <button
+            type="button"
             onClick={handleDelete}
             disabled={isDeleting || deleted}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 font-medium transition-colors"

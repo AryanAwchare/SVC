@@ -8,46 +8,89 @@ interface VoiceRecorderProps {
   sampleReady: boolean;
 }
 
-export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecorderProps) {
+export default function VoiceRecorder({ onSampleReady }: VoiceRecorderProps) {
   const [mode, setMode] = useState<'record' | 'upload'>('record');
   const [isRecording, setIsRecording] = useState(false);
   const [recordDuration, setRecordDuration] = useState(0);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [volumeLevel, setVolumeLevel] = useState(0);
+  const [error, setError] = useState<string | null>(null);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
 
-  // Stop recording and cleanup
-  const stopRecording = () => {
-    if (mediaRecorderRef.current && isRecording) {
-      mediaRecorderRef.current.stop();
-      setIsRecording(false);
+  const cleanupRecordingHardware = () => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
     }
-    if (timerRef.current) clearInterval(timerRef.current);
-    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    if (animFrameRef.current !== null) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
+      audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      cleanupRecordingHardware();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (audioUrl) {
+        URL.revokeObjectURL(audioUrl);
+      }
+    };
+  }, [audioUrl]);
+
+  const stopRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+    setIsRecording(false);
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (animFrameRef.current !== null) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
   };
 
   const startRecording = async () => {
+    setError(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
       audioChunksRef.current = [];
       setRecordDuration(0);
 
-      // Volume meter setup
-      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const audioCtx = new AudioCtx();
       const analyser = audioCtx.createAnalyser();
       const source = audioCtx.createMediaStreamSource(stream);
       source.connect(analyser);
       analyser.fftSize = 64;
       audioContextRef.current = audioCtx;
-      analyserRef.current = analyser;
 
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
       const updateVolume = () => {
@@ -72,14 +115,12 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
       };
 
       mediaRecorder.onstop = () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/wav' });
+        const mimeType = mediaRecorder.mimeType || 'audio/webm';
+        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
         const url = URL.createObjectURL(audioBlob);
         setAudioUrl(url);
         onSampleReady(audioBlob);
-
-        // Stop stream tracks
-        stream.getTracks().forEach((track) => track.stop());
-        if (audioCtx.state !== 'closed') audioCtx.close();
+        cleanupRecordingHardware();
       };
 
       mediaRecorder.start();
@@ -88,25 +129,41 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
       timerRef.current = setInterval(() => {
         setRecordDuration((prev) => prev + 1);
       }, 1000);
-    } catch (err) {
-      alert('Microphone access denied or not available. Please allow mic permissions.');
+    } catch {
+      setError('Microphone access denied or not available. Please allow mic permissions or upload a clip.');
+      cleanupRecordingHardware();
     }
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setError(null);
     const file = e.target.files?.[0];
-    if (file) {
-      const url = URL.createObjectURL(file);
-      setAudioUrl(url);
-      onSampleReady(file);
+    e.target.value = '';
+    if (!file) return;
+
+    if (!file.type.startsWith('audio/') && !file.name.match(/\.(mp3|wav|flac|m4a|ogg|webm)$/i)) {
+      setError('Please upload a valid audio file (.wav, .mp3, .m4a, .ogg, .flac).');
+      return;
     }
+    if (file.size > 10 * 1024 * 1024) {
+      setError('Voice sample exceeds the 10MB limit.');
+      return;
+    }
+
+    const url = URL.createObjectURL(file);
+    setAudioUrl(url);
+    onSampleReady(file);
   };
 
   const resetSample = () => {
+    if (audioPreviewRef.current) {
+      audioPreviewRef.current.pause();
+    }
     setAudioUrl(null);
     onSampleReady(null);
     setRecordDuration(0);
     setIsPlaying(false);
+    setError(null);
   };
 
   const togglePlayback = () => {
@@ -115,8 +172,7 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
       audioPreviewRef.current.pause();
       setIsPlaying(false);
     } else {
-      audioPreviewRef.current.play();
-      setIsPlaying(true);
+      audioPreviewRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
     }
   };
 
@@ -130,9 +186,9 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
           <h2 className="text-lg font-semibold text-white">Your Voice Sample</h2>
         </div>
 
-        {/* Tab switcher */}
         <div className="flex bg-slate-950/60 p-1 rounded-lg border border-slate-800 text-xs">
           <button
+            type="button"
             onClick={() => setMode('record')}
             className={`px-3 py-1 rounded-md font-medium transition-colors ${
               mode === 'record' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
@@ -141,6 +197,7 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
             Record Mic
           </button>
           <button
+            type="button"
             onClick={() => setMode('upload')}
             className={`px-3 py-1 rounded-md font-medium transition-colors ${
               mode === 'upload' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
@@ -154,17 +211,15 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
       {!audioUrl ? (
         mode === 'record' ? (
           <div className="flex flex-col items-center justify-center py-6 text-center">
-            {/* Reading Prompt Box */}
             <div className="w-full bg-slate-950/50 border border-slate-800 rounded-xl p-4 mb-5 text-left">
               <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-400">
-                Suggested 15s Reading Prompt:
+                Tip — Sing 15–20s Cleanly (No Music):
               </span>
               <p className="text-xs text-slate-300 mt-1 italic leading-relaxed">
-                "The summer sun reflected gently on the calm water, while children laughed along the shore and the warm breeze carried distant melodies."
+                &ldquo;Sing a short verse or humming phrase clearly with natural vibrato, or read: The summer sun reflected gently on the calm water.&rdquo;
               </p>
             </div>
 
-            {/* Live Volume Meter when recording */}
             {isRecording && (
               <div className="w-full max-w-xs mb-4">
                 <div className="flex justify-between text-[10px] text-slate-400 mb-1">
@@ -182,6 +237,7 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
 
             {!isRecording ? (
               <button
+                type="button"
                 onClick={startRecording}
                 className="h-16 w-16 rounded-full bg-rose-600 hover:bg-rose-500 transition-all shadow-lg shadow-rose-600/30 flex items-center justify-center text-white group"
               >
@@ -189,6 +245,7 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
               </button>
             ) : (
               <button
+                type="button"
                 onClick={stopRecording}
                 className="h-16 w-16 rounded-full bg-rose-500 animate-pulse transition-all shadow-lg shadow-rose-500/40 flex items-center justify-center text-white"
               >
@@ -197,14 +254,14 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
             )}
 
             <p className="text-xs text-slate-400 mt-3">
-              {isRecording ? 'Click square to finish recording' : 'Click microphone to record 10-30 seconds of clean speech or singing'}
+              {isRecording ? 'Click square to finish recording' : 'Click microphone to record 10–30 seconds of clean singing or speech'}
             </p>
           </div>
         ) : (
           <div className="border-2 border-dashed border-slate-700 hover:border-indigo-500/60 transition-colors rounded-xl p-8 flex flex-col items-center justify-center cursor-pointer bg-slate-950/40 text-center">
             <input
               type="file"
-              accept="audio/*,.wav,.mp3,.m4a"
+              accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac"
               onChange={handleFileUpload}
               className="hidden"
               id="voice-file-input"
@@ -214,7 +271,7 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
                 <Upload className="w-6 h-6" />
               </div>
               <span className="text-sm font-medium text-slate-200">Upload voice sample</span>
-              <span className="text-xs text-slate-400 mt-1">10–30s clean vocal file, no background music</span>
+              <span className="text-xs text-slate-400 mt-1">10–30s clean vocal file, max 10MB, no background music</span>
             </label>
           </div>
         )
@@ -222,6 +279,7 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
         <div className="p-4 rounded-xl bg-slate-800/60 border border-slate-700 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={togglePlayback}
               className="h-10 w-10 rounded-full bg-emerald-600 hover:bg-emerald-500 transition-colors flex items-center justify-center text-white shrink-0 shadow-md shadow-emerald-600/30"
             >
@@ -232,7 +290,7 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Voice Sample Ready</span>
               </div>
-              <p className="text-xs text-slate-400">Preview your recorded reference</p>
+              <p className="text-xs text-slate-400">Preview your reference audio</p>
             </div>
             <audio
               ref={audioPreviewRef}
@@ -242,12 +300,19 @@ export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecor
           </div>
 
           <button
+            type="button"
             onClick={resetSample}
             className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-slate-300 hover:text-white bg-slate-700/60 hover:bg-slate-700 text-xs transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Retake</span>
           </button>
+        </div>
+      )}
+
+      {error && (
+        <div className="mt-3 p-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs">
+          {error}
         </div>
       )}
     </div>
