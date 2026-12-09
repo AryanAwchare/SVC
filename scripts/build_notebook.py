@@ -1,89 +1,179 @@
-"""Builds the clean 4-cell singing_voice_conversion_colab.ipynb notebook."""
+"""Builds the clean Free-Tier-safe singing_voice_conversion_colab.ipynb notebook."""
 import nbformat as nbf
 
 nb = nbf.v4.new_notebook()
 
-header_md = """# 🎙️ VocalMorph Studio: Production Singing Voice Conversion (Colab GPU + ngrok)
-### Multi-Engine Architecture | Seed-VC (Fast, Natural) & YingMusic-SVC (Cross-Gender Robust)
+header_md = """# 🎙️ VocalMorph Studio: Singing Voice Conversion (Colab Free-Tier Ready)
+### Multi-Engine Architecture | Seed-VC, YingMusic-SVC & Hybrid-SVC (DDSP + DiT)
 
 ---
 
 ## 📌 Architecture
-1. **Isolated Subprocess Execution**: Both `Seed-VC` and `YingMusic-SVC` run in isolated CLI processes, ensuring 100% VRAM is freed upon completion.
-2. **Selective Dependency & Weight Loading**: Only the selected engine's weights are fetched.
-3. **Studio DSP Mastering Chain**: Automatic vocal de-essing, soft RMS compression, highpass filtering, plate reverb, and broadcast -14.0 LUFS loudness normalization.
-4. **Dynamic API Routing**: Clients choose between `seed-vc` and `yingmusic` per job via `/api/jobs`.
+1. **Colab Free-Tier Safe**: Runs conversions interactively inside the notebook (no `ngrok` or background servers required on free tier).
+2. **Isolated Subprocess Execution**: Engines run in isolated CLI processes, reclaiming 100% VRAM after completion.
+3. **Studio DSP Mastering Chain**: Key-locked register matching, de-essing, soft RMS compression, plate reverb, and `-14.0 LUFS` loudness normalization.
 """
 
-cell1_md = "### **Cell 1: Environment Verification & Base Requirements**\nInstalls FFmpeg, Rubber Band, Demucs, and FastAPI."
-cell1_code = r"""# Cell 1: Environment Verification & Base Requirements Installation
-import os
-import sys
-import shutil
-import subprocess
+cell1_md = "### **Cell 1: Clone Project & Verify GPU**"
+cell1_code = r"""import os
 
-# 0. In Google Colab, ensure project repo is cloned & current directory is set
-if not os.path.exists("app.py") and os.path.exists("/content"):
-    if not os.path.exists("/content/SVC"):
-        print("📥 Cloning SVC repository to /content/SVC...")
-        subprocess.run(["git", "clone", "https://github.com/AryanAwchare/SVC.git", "/content/SVC"], check=False)
-    if os.path.exists("/content/SVC"):
-        os.chdir("/content/SVC")
-        subprocess.run(["git", "pull", "origin", "main"], check=False)
-        print(f"📁 Switched working directory to: {os.getcwd()}")
+if not os.path.exists("/content/SVC/.git") and os.path.exists("/content"):
+    !git clone https://github.com/AryanAwchare/SVC.git /content/SVC
+if os.path.exists("/content/SVC"):
+    %cd /content/SVC
+    !git pull origin main
 
-# 1. Hardware Check
-try:
-    res = subprocess.run(["nvidia-smi"], capture_output=True, text=True)
-    if res.returncode == 0:
-        print("✅ GPU detected:\n" + res.stdout.strip()[:300])
-    else:
-        print("ℹ️ No GPU detected. Running in CPU mode (Cloud GPU recommended).")
-except Exception:
-    print("ℹ️ Running in CPU mode (Cloud GPU recommended).")
-
-# 2. Install system packages
-print("📦 Installing system audio packages (ffmpeg, rubberband-cli)...")
-try:
-    subprocess.run("apt-get update -qq && apt-get install -y -qq ffmpeg rubberband-cli librubberband-dev", shell=True, check=False)
-except Exception as e:
-    print(f"Notice: {e}")
-
-# 3. Install base Python requirements
-print("📦 Installing Python dependencies...")
-subprocess.run(
-    "pip install -q --upgrade pip setuptools wheel && "
-    "pip install -q fastapi 'uvicorn[standard]' pyngrok python-multipart pydantic nest_asyncio && "
-    "pip install -q audio-separator demucs pyloudnorm soundfile librosa torchaudio scipy omegaconf einops huggingface_hub noisereduce torchcrepe",
-    shell=True, check=False
-)
-
-for p in ["/content", os.path.abspath(".")]:
-    if os.path.isdir(p) and p not in sys.path:
-        sys.path.insert(0, p)
-
-print("✅ Cell 1 complete: Base audio environment and FastAPI ready!")
+!nvidia-smi --query-gpu=name,memory.total,memory.free --format=csv,noheader
+print("✅ Working directory:", os.getcwd())
 """
 
-cell2_md = "### **Cell 2 (Optional): Setup & Test Seed-VC in Isolation**\nDownloads Seed-VC weights and executes an isolated test run."
-cell2_code = """# Download Seed-VC weights
+cell2_md = "### **Cell 2: Install Audio Tools & Python Dependencies**"
+cell2_code = r"""%cd /content/SVC
+!apt-get update -qq && apt-get install -y -qq ffmpeg rubberband-cli librubberband-dev
+!pip install -q --upgrade pip setuptools wheel
+!pip install -q -r requirements.txt
+!pip install -q audio-separator demucs torchaudio omegaconf einops transformers
+print("✅ Audio environment & dependencies installed!")
+"""
+
+cell3_md = "### **Cell 3: Download Engine Weights & Run Quick Check**"
+cell3_code = r"""%cd /content/SVC
 !python engines/seed_vc/setup_seed_vc.py
-
-# Run standalone CLI test in an isolated process
-!bash engines/seed_vc/test_run.sh
-"""
-
-cell3_md = "### **Cell 3 (Optional): Setup & Test YingMusic-SVC in Isolation**\nDownloads YingMusic-SVC checkpoints and executes an isolated test run."
-cell3_code = """# Download YingMusic-SVC weights
 !python engines/yingmusic_svc/setup_yingmusic.py
-
-# Run standalone CLI test in an isolated process
-!bash engines/yingmusic_svc/test_run.sh
+!pytest -v
+print("✅ Engine checkpoints & tests verified!")
 """
 
-cell4_md = "### **Cell 4: Launch VocalMorph Studio Server (FastAPI + Worker + ngrok)**\nStarts the API server and connects the live public ngrok tunnel."
-cell4_code = """# Launch the server and worker daemon
-!python app.py
+cell4_md = "### **Cell 4: Interactive Voice Conversion (Colab Free-Tier — No Ngrok Needed)**\nUpload a song and a 10–30s voice clip, configure options on the right, run conversion, and play/download A/B results."
+cell4_code = r"""#@title 🎙️ VocalMorph Interactive Converter { display-mode: "form" }
+engine = "seed-vc" #@param ["seed-vc", "yingmusic", "hybrid-svc"]
+semitone_shift = 0 #@param {type:"slider", min:-12, max:12, step:1}
+diffusion_steps = 60 #@param {type:"slider", min:40, max:100, step:5}
+inference_cfg_rate = 0.70 #@param {type:"slider", min:0.1, max:1.5, step:0.05}
+reference_type = "singing" #@param ["singing", "speaking"]
+use_karaoke = True #@param {type:"boolean"}
+use_dereverb = False #@param {type:"boolean"}
+output_format = "mp3" #@param ["mp3", "wav"]
+
+import os, time
+from google.colab import files
+from IPython.display import Audio, display, Markdown
+from engines.common.audio_utils import transcode_to_clean_wav
+from worker import process_job
+
+%cd /content/SVC
+os.makedirs("storage/uploads", exist_ok=True)
+os.makedirs("storage/stems", exist_ok=True)
+os.makedirs("storage/outputs", exist_ok=True)
+
+print("1️⃣ Upload your SONG (.mp3 / .wav / .flac / .m4a):")
+song_up = files.upload()
+raw_song = next(iter(song_up.keys()))
+
+print("2️⃣ Upload your VOICE SAMPLE (10-30s clean singing or speech):")
+ref_up = files.upload()
+raw_ref = next(iter(ref_up.keys()))
+
+job_id = f"colab_{int(time.time())}"
+song_wav = f"storage/uploads/{job_id}_song.wav"
+ref_wav = f"storage/uploads/{job_id}_sample.wav"
+
+try:
+    transcode_to_clean_wav(raw_song, song_wav)
+    transcode_to_clean_wav(raw_ref, ref_wav)
+finally:
+    for tmp in (raw_song, raw_ref):
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+# Save paths globally so Cell 5 can re-run with different engines/settings without re-uploading
+LAST_SONG_WAV = song_wav
+LAST_REF_WAV = ref_wav
+
+job = {
+    "job_id": job_id,
+    "song_path": song_wav,
+    "sample_path": ref_wav,
+    "start_time": time.time(),
+    "options": {
+        "engine": engine,
+        "semitone_shift": int(semitone_shift),
+        "diffusion_steps": int(diffusion_steps),
+        "inference_cfg_rate": float(inference_cfg_rate),
+        "output_format": output_format,
+        "use_karaoke": bool(use_karaoke),
+        "use_dereverb": bool(use_dereverb),
+        "reference_type": reference_type,
+    },
+}
+
+process_job(job, lambda jid: print(f"[{job['status']} {job['progress']}%] {job['message']}"))
+
+if job["status"] == "DONE":
+    print(f"\n✅ Done in {job['elapsed_seconds']}s | Applied shift: {job.get('applied_shift', 0):+d} st")
+    for w in job.get("warnings", []):
+        print("⚠️", w)
+
+    out_file = job["disk_outputs"]["final_mix_wav"] if output_format == "wav" else job["disk_outputs"]["final_mix_mp3"]
+    vocals_wav = job["disk_outputs"]["vocals_wav"]
+
+    display(Markdown("**Original Song:**"))
+    display(Audio(song_wav))
+    display(Markdown(f"**Converted Mix ({engine}):**"))
+    display(Audio(job["disk_outputs"]["final_mix_wav"]))
+    display(Markdown("**Converted Vocal Stem:**"))
+    display(Audio(vocals_wav))
+
+    files.download(out_file)
+else:
+    print("❌ Failed:", job.get("error"))
+"""
+
+cell5_md = "### **Cell 5 (Optional): Re-Run With Different Engine/Settings (No Re-Upload)**\nUses the song and voice sample already uploaded in Cell 4."
+cell5_code = r"""#@title 🔁 Re-Run Without Re-Uploading { display-mode: "form" }
+engine = "yingmusic" #@param ["seed-vc", "yingmusic", "hybrid-svc"]
+semitone_shift = 0 #@param {type:"slider", min:-12, max:12, step:1}
+diffusion_steps = 60 #@param {type:"slider", min:40, max:100, step:5}
+inference_cfg_rate = 0.70 #@param {type:"slider", min:0.1, max:1.5, step:0.05}
+reference_type = "singing" #@param ["singing", "speaking"]
+use_karaoke = True #@param {type:"boolean"}
+use_dereverb = False #@param {type:"boolean"}
+output_format = "mp3" #@param ["mp3", "wav"]
+
+import time
+from google.colab import files
+from IPython.display import Audio, display, Markdown
+from worker import process_job
+
+assert "LAST_SONG_WAV" in globals() and "LAST_REF_WAV" in globals(), "Run Cell 4 once first to upload files."
+
+job_id = f"colab_{int(time.time())}"
+job = {
+    "job_id": job_id,
+    "song_path": LAST_SONG_WAV,
+    "sample_path": LAST_REF_WAV,
+    "start_time": time.time(),
+    "options": {
+        "engine": engine,
+        "semitone_shift": int(semitone_shift),
+        "diffusion_steps": int(diffusion_steps),
+        "inference_cfg_rate": float(inference_cfg_rate),
+        "output_format": output_format,
+        "use_karaoke": bool(use_karaoke),
+        "use_dereverb": bool(use_dereverb),
+        "reference_type": reference_type,
+    },
+}
+
+process_job(job, lambda jid: print(f"[{job['status']} {job['progress']}%] {job['message']}"))
+
+if job["status"] == "DONE":
+    out_file = job["disk_outputs"]["final_mix_wav"] if output_format == "wav" else job["disk_outputs"]["final_mix_mp3"]
+    display(Markdown(f"**Converted Mix ({engine}):**"))
+    display(Audio(job["disk_outputs"]["final_mix_wav"]))
+    files.download(out_file)
+else:
+    print("❌ Failed:", job.get("error"))
 """
 
 nb.cells = [
@@ -95,11 +185,12 @@ nb.cells = [
     nbf.v4.new_markdown_cell(cell3_md),
     nbf.v4.new_code_cell(cell3_code.strip()),
     nbf.v4.new_markdown_cell(cell4_md),
-    nbf.v4.new_code_cell(cell4_code.strip())
+    nbf.v4.new_code_cell(cell4_code.strip()),
+    nbf.v4.new_markdown_cell(cell5_md),
+    nbf.v4.new_code_cell(cell5_code.strip()),
 ]
 
 with open("notebooks/singing_voice_conversion_colab.ipynb", "w", encoding="utf-8") as f:
     nbf.write(nb, f)
 
 print("Successfully updated notebooks/singing_voice_conversion_colab.ipynb")
-
