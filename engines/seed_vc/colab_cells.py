@@ -8,14 +8,15 @@ Copy and paste these blocks directly into Google Colab to run Seed-VC in complet
 # ==============================================================================
 CELL_1_CODE = """
 # 1. Install Base System Packages and Libraries
-!apt-get update -qq && apt-get install -y -qq ffmpeg rubberband-cli
+!apt-get update -qq --fix-missing || true
+!apt-get install -y -qq --fix-missing ffmpeg rubberband-cli || true
 !pip install -q soundfile librosa torch torchaudio scipy huggingface_hub noisereduce torchcrepe
 
 # 2. Clone Seed-VC and Prepare Environment
 import os, sys, subprocess
 !git clone https://github.com/Plachtaa/seed-vc.git /content/seed-vc
 %cd /content/seed-vc
-!pip install -q -r requirements.txt || echo "Requirements installed"
+!grep -Ev '^(torch|torchaudio|torchvision|gradio)([=<>!~]|$)' requirements.txt | xargs -r pip install -q --no-deps || true
 
 # 3. Download Models
 from huggingface_hub import hf_hub_download, snapshot_download
@@ -24,7 +25,10 @@ hf_hub_download(repo_id="Plachta/Seed-VC", filename="DiT_seed_v2_uvit_whisper_ba
 hf_hub_download(repo_id="Plachta/Seed-VC", filename="config_dit_mel_seed_uvit_whisper_base_f0_44k.yml", local_dir="models")
 hf_hub_download(repo_id="funasr/campplus", filename="campplus_cn_common.bin", local_dir="models")
 hf_hub_download(repo_id="lj1995/VoiceConversionWebUI", filename="rmvpe.pt", local_dir="models")
-snapshot_download(repo_id="nvidia/bigvgan_v2_44khz_128band_512x")
+snapshot_download(
+    repo_id="nvidia/bigvgan_v2_44khz_128band_512x",
+    allow_patterns=["config.json", "bigvgan_generator.pt", "*.py", "alias_free_activation/**"],
+)
 print("✅ Seed-VC weights & dependencies installed successfully!")
 """
 

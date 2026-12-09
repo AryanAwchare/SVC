@@ -29,7 +29,8 @@ print("✅ Working directory:", os.getcwd())
 
 cell2_md = "### **Cell 2: Install Audio Tools & Python Dependencies**"
 cell2_code = r"""%cd /content/SVC
-!apt-get update -qq && apt-get install -y -qq ffmpeg rubberband-cli librubberband-dev
+!apt-get update -qq --fix-missing || true
+!apt-get install -y -qq --fix-missing ffmpeg rubberband-cli librubberband-dev || true
 !pip install -q --upgrade pip setuptools wheel
 !pip install -q -r requirements.txt
 !pip install -q audio-separator demucs torchaudio omegaconf einops transformers

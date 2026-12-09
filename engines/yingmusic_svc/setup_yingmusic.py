@@ -43,13 +43,25 @@ def patch_bigvgan(repo_dir: str):
 
 
 def install_requirements_safely(repo_dir: str):
-    """Installs dependencies safely without breaking existing packages."""
+    """Installs non-PyTorch dependencies safely without breaking existing packages."""
     req_file = os.path.join(repo_dir, "requirements.txt")
     if not os.path.isfile(req_file):
         return
     try:
         logger.info(f"Checking dependencies in {req_file}...")
-        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", req_file, "--no-deps"], check=False)
+        skip_prefixes = ("torch", "torchaudio", "torchvision", "gradio")
+        pkgs = []
+        with open(req_file, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or line.startswith("-"):
+                    continue
+                pkg_name = re.split(r"[=<>!~\[\s;]", line, maxsplit=1)[0].lower()
+                if pkg_name in skip_prefixes:
+                    continue
+                pkgs.append(line)
+        if pkgs:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", *pkgs], check=False)
     except Exception as e:
         logger.warning(f"Dependency installation notice (continuing): {e}")
 
@@ -136,7 +148,10 @@ def get_yingmusic_environment() -> Optional[Tuple[str, str]]:
                 logger.warning(f"Notice downloading {fname}: {e}")
 
         try:
-            snapshot_download(repo_id="nvidia/bigvgan_v2_44khz_128band_512x")
+            snapshot_download(
+                repo_id="nvidia/bigvgan_v2_44khz_128band_512x",
+                allow_patterns=["config.json", "bigvgan_generator.pt", "*.py", "alias_free_activation/**"],
+            )
         except Exception as e:
             logger.warning(f"BigVGAN snapshot notice: {e}")
 

@@ -12,7 +12,8 @@ CELL_1_CODE = r"""# ============================================================
 import os, sys, subprocess
 
 print("📦 Installing system audio packages (ffmpeg, rubberband)...")
-!apt-get update -qq && apt-get install -y -qq ffmpeg rubberband-cli librubberband-dev
+!apt-get update -qq --fix-missing || true
+!apt-get install -y -qq --fix-missing ffmpeg rubberband-cli librubberband-dev || true
 
 print("📦 Installing Python dependencies...")
 !pip install -q --upgrade pip setuptools wheel
@@ -41,8 +42,11 @@ if not os.path.isfile(os.path.join(BASE_DIR, "inference.py")):
         shutil.rmtree(BASE_DIR, ignore_errors=True)
     subprocess.run(["git", "clone", "https://github.com/Plachtaa/seed-vc.git", BASE_DIR], check=True)
 
-# Install framework requirements
-subprocess.run(f"pip install -q -r {BASE_DIR}/requirements.txt", shell=True, check=False)
+# Install framework requirements without overwriting Colab's torch/gradio
+subprocess.run(
+    f"grep -Ev '^(torch|torchaudio|torchvision|gradio)([=<>!~]|$)' {BASE_DIR}/requirements.txt | xargs -r pip install -q --no-deps",
+    shell=True, check=False,
+)
 
 # 2. Apply PyTorch 2.6+ compatibility patch for BigVGAN
 for bpath in glob.glob(f"{BASE_DIR}/modules/bigvgan/bigvgan.py"):
@@ -63,7 +67,10 @@ hf_hub_download(repo_id="GiantAILab/YingMusic-SVC", filename="YingMusic-SVC-full
 hf_hub_download(repo_id="Plachta/Seed-VC", filename="config_dit_mel_seed_uvit_whisper_base_f0_44k.yml", local_dir=models_dir)
 hf_hub_download(repo_id="funasr/campplus", filename="campplus_cn_common.bin", local_dir=models_dir)
 hf_hub_download(repo_id="lj1995/VoiceConversionWebUI", filename="rmvpe.pt", local_dir=models_dir)
-snapshot_download(repo_id="nvidia/bigvgan_v2_44khz_128band_512x")
+snapshot_download(
+    repo_id="nvidia/bigvgan_v2_44khz_128band_512x",
+    allow_patterns=["config.json", "bigvgan_generator.pt", "*.py", "alias_free_activation/**"],
+)
 
 print("✅ Cell 2 complete: YingMusic-SVC weights and framework ready!")
 """
