@@ -131,6 +131,9 @@ def run_engine_subprocess(engine: str, vocals_path: str, ref_path: str, out_dir:
             "--steps", str(steps),
             "--cfg", str(cfg),
         ]
+        ckpt_override = opts.get("checkpoint_override")
+        if ckpt_override and os.path.isfile(str(ckpt_override)):
+            cmd.extend(["--checkpoint", os.path.abspath(str(ckpt_override))])
     else:
         steps = max(40, min(100, int(opts.get("diffusion_steps", 60))))
         cfg = max(0.1, min(1.5, float(opts.get("inference_cfg_rate", 0.70))))
@@ -143,6 +146,9 @@ def run_engine_subprocess(engine: str, vocals_path: str, ref_path: str, out_dir:
             "--steps", str(steps),
             "--cfg", str(cfg)
         ]
+        ckpt_override = opts.get("checkpoint_override")
+        if ckpt_override and os.path.isfile(str(ckpt_override)):
+            cmd.extend(["--checkpoint", os.path.abspath(str(ckpt_override))])
 
     logger.info(f"[Worker Subprocess]: {' '.join(cmd)}")
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)

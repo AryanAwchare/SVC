@@ -65,6 +65,7 @@ def execute_hybrid_svc(
     diffusion_steps: int = 60,
     inference_cfg_rate: float = 0.70,
     scaffold_blend: float = 0.12,
+    checkpoint_override: Optional[str] = None,
     device: Optional[str] = None,
 ) -> str:
     """Runs DDSP harmonic scaffold construction followed by Seed-VC DiT refinement."""
@@ -104,6 +105,7 @@ def execute_hybrid_svc(
         semitone_shift=semitone_shift,
         diffusion_steps=diffusion_steps,
         inference_cfg_rate=inference_cfg_rate,
+        checkpoint_override=checkpoint_override,
         device=device,
     )
 
@@ -129,6 +131,7 @@ def main():
     parser.add_argument("--shift", type=int, default=0, help="Semitone pitch shift")
     parser.add_argument("--steps", type=int, default=60, help="Diffusion steps (>= 40)")
     parser.add_argument("--cfg", type=float, default=0.70, help="Inference CFG rate")
+    parser.add_argument("--checkpoint", default=None, help="Optional checkpoint override")
     parser.add_argument("--device", default=None, help="Optional device override ('cuda' or 'cpu')")
     args = parser.parse_args()
 
@@ -140,6 +143,7 @@ def main():
         semitone_shift=args.shift,
         diffusion_steps=args.steps,
         inference_cfg_rate=args.cfg,
+        checkpoint_override=args.checkpoint,
         device=args.device,
     )
     print(f"OUTPUT_FILE={out}")
