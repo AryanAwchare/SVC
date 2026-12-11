@@ -43,25 +43,40 @@ def patch_bigvgan(repo_dir: str):
 
 
 def install_requirements_safely(repo_dir: str):
-    """Installs non-PyTorch dependencies safely without breaking existing packages."""
+    """Installs missing non-PyTorch dependencies safely without breaking existing packages or building from source."""
+    import importlib.metadata
+
     req_file = os.path.join(repo_dir, "requirements.txt")
     if not os.path.isfile(req_file):
         return
     try:
         logger.info(f"Checking dependencies in {req_file}...")
-        skip_prefixes = ("torch", "torchaudio", "torchvision", "gradio")
-        pkgs = []
+        skip_prefixes = (
+            "torch", "torchaudio", "torchvision", "gradio", "sounddevice", "pyaudio",
+            "numpy", "scipy", "librosa", "soundfile", "transformers", "einops",
+            "omegaconf", "huggingface", "pyyaml", "munch",
+        )
         with open(req_file, "r", encoding="utf-8-sig") as f:
             for raw_line in f:
                 line = raw_line.strip()
-                if not line or line.startswith("#") or line.startswith("-"):
+                if not line or line.startswith("#") or line.startswith("-") or "git+" in line:
                     continue
-                pkg_name = re.split(r"[=<>!~\[\s;]", line, maxsplit=1)[0].lower()
-                if pkg_name in skip_prefixes or pkg_name.startswith(skip_prefixes):
+                pkg_name = re.split(r"[=<>!~\[\s;@]", line, maxsplit=1)[0].strip().lower()
+                if not pkg_name or pkg_name.startswith(skip_prefixes):
                     continue
-                pkgs.append(line)
-        for pkg in pkgs:
-            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", pkg], check=False)
+                try:
+                    importlib.metadata.distribution(pkg_name)
+                    continue
+                except importlib.metadata.PackageNotFoundError:
+                    pass
+                try:
+                    subprocess.run(
+                        [sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--only-binary=:all:", pkg_name],
+                        check=False,
+                        timeout=45,
+                    )
+                except subprocess.TimeoutExpired:
+                    logger.warning(f"Timed out installing {pkg_name}; skipping.")
     except Exception as e:
         logger.warning(f"Dependency installation notice (continuing): {e}")
 
