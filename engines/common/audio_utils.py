@@ -266,17 +266,32 @@ def split_audio_at_silence(
     return out
 
 
+def _align_chunk_length(audio: Any, target_len: int) -> Any:
+    """Trims or zero-pads a stereo (N, 2) chunk to match target_len samples."""
+    import numpy as np
+
+    if target_len <= 0 or len(audio) == target_len:
+        return audio
+    if len(audio) > target_len:
+        return audio[:target_len]
+    pad_len = target_len - len(audio)
+    if audio.ndim == 2:
+        return np.pad(audio, ((0, pad_len), (0, 0)), mode="constant")
+    return np.pad(audio, (0, pad_len), mode="constant")
+
+
 def stitch_chunk_files(
     chunk_paths: List[str],
     out_wav: str,
     overlap_sec: float = 0.75,
     sr: int = 44100,
+    expected_lengths: Optional[List[int]] = None,
 ) -> str:
     """Loads converted chunk WAVs and stitches them with unity-gain crossfade."""
     import soundfile as sf
 
     loaded = []
-    for p in chunk_paths:
+    for idx, p in enumerate(chunk_paths):
         y, file_sr = sf.read(p, always_2d=False)
         if file_sr != sr:
             import librosa
@@ -284,6 +299,8 @@ def stitch_chunk_files(
             y = ensure_stereo(y_cf)
         else:
             y = ensure_stereo(y)
+        if expected_lengths and idx < len(expected_lengths):
+            y = _align_chunk_length(y, int(expected_lengths[idx]))
         loaded.append(y)
 
     stitched = crossfade_chunks(loaded, int(overlap_sec * sr))
@@ -572,9 +589,18 @@ def master_and_mix_track(
         logger.warning(f"[Mastering] Loudness warning: {e}")
 
     ceiling = 10 ** (-1.0 / 20.0)
-    p_mix = np.max(np.abs(mixed))
+    p_mix = float(np.max(np.abs(mixed)))
     if p_mix > ceiling:
-        mixed = mixed / p_mix * ceiling
+        # Smooth soft-knee peak limiter above 75% of ceiling preserves integrated -14 LUFS loudness
+        thresh = ceiling * 0.75
+        headroom = ceiling - thresh
+        abs_x = np.abs(mixed)
+        over = abs_x > thresh
+        limited = mixed.copy()
+        limited[over] = np.sign(mixed[over]) * (
+            thresh + headroom * np.tanh((abs_x[over] - thresh) / headroom)
+        )
+        mixed = np.clip(limited, -ceiling, ceiling)
 
     temp_wav = None
     wav_target = out_wav

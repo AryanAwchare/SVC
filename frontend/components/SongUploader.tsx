@@ -57,7 +57,9 @@ export default function SongUploader({ onSongSelected, selectedSong }: SongUploa
     };
     tempAudio.onerror = () => {
       URL.revokeObjectURL(probeUrl);
-      setError('Could not read audio file metadata. Please choose another file.');
+      // Browser cannot decode all codecs (e.g. certain FLAC/M4A files); backend ffprobe/ffmpeg validates on upload.
+      setDuration(null);
+      onSongSelected(file);
     };
   };
 

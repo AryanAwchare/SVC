@@ -28,9 +28,8 @@ def estimate_spectral_envelope(
     mag = np.abs(Zxx) + 1e-7
     log_mag = np.log(mag)
 
-    # Symmetric cepstrum liftering preserves coarse formant envelope while removing F0 fine structure
-    full_log = np.concatenate([log_mag, log_mag[-2:0:-1, :]], axis=0)
-    cep = np.fft.irfft(full_log, n=n_fft, axis=0)
+    # Cepstrum liftering preserves coarse formant envelope while removing F0 fine structure
+    cep = np.fft.irfft(log_mag, n=n_fft, axis=0)
     lifter = np.zeros_like(cep)
     order = min(cepstral_order, n_fft // 2)
     lifter[0, :] = 1.0

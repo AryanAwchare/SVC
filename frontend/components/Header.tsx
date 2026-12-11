@@ -4,9 +4,16 @@ import React, { useEffect, useState } from 'react';
 import { checkBackendHealth, HealthResponse } from '@/lib/api';
 import { Mic2, Radio, Sparkles } from 'lucide-react';
 
-export default function Header() {
+interface HeaderProps {
+  onBackendOnline?: () => void;
+}
+
+export default function Header({ onBackendOnline }: HeaderProps) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [online, setOnline] = useState<boolean | null>(null);
+  const prevOnlineRef = React.useRef<boolean | null>(null);
+  const onOnlineRef = React.useRef(onBackendOnline);
+  onOnlineRef.current = onBackendOnline;
 
   useEffect(() => {
     let isMounted = true;
@@ -16,10 +23,15 @@ export default function Header() {
         if (isMounted) {
           setHealth(h);
           setOnline(true);
+          if (prevOnlineRef.current !== true) {
+            onOnlineRef.current?.();
+          }
+          prevOnlineRef.current = true;
         }
       } catch {
         if (isMounted) {
           setOnline(false);
+          prevOnlineRef.current = false;
         }
       }
     };

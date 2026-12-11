@@ -6,6 +6,7 @@ import pytest
 from engines.common.audio_utils import (
     ensure_stereo,
     crossfade_chunks,
+    _align_chunk_length,
     optimize_register_and_key_shift,
 )
 
@@ -59,3 +60,15 @@ def test_optimize_register_and_key_shift_joint_rubberband():
         v_shift, i_shift, _ = optimize_register_and_key_shift("lead.wav", "ref.wav", user_shift=0)
         assert v_shift == 4
         assert i_shift == 4
+
+
+def test_align_chunk_length_prevents_duration_drift():
+    longer = np.ones((1050, 2), dtype=np.float32)
+    shorter = np.ones((950, 2), dtype=np.float32)
+    c1 = _align_chunk_length(longer, 1000)
+    c2 = _align_chunk_length(shorter, 1000)
+    assert c1.shape == (1000, 2)
+    assert c2.shape == (1000, 2)
+    assert np.all(c2[950:] == 0.0)
+    stitched = crossfade_chunks([c1, c2], overlap_samples=200)
+    assert stitched.shape == (1800, 2)

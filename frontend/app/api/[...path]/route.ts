@@ -6,11 +6,13 @@ import { NextRequest } from 'next/server';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const BACKEND_URL = (
-  process.env.BACKEND_API_URL ||
-  process.env.NEXT_PUBLIC_API_URL ||
-  'http://127.0.0.1:8000'
-).replace(/\/$/, '');
+function getBackendUrl(): string {
+  return (
+    process.env.BACKEND_API_URL ||
+    process.env.NEXT_PUBLIC_API_URL ||
+    'http://127.0.0.1:8000'
+  ).replace(/\/$/, '');
+}
 
 async function proxy(
   req: NextRequest,
@@ -18,7 +20,7 @@ async function proxy(
 ): Promise<Response> {
   const path = context.params.path.join('/');
   const search = req.nextUrl.search || '';
-  const targetUrl = new URL(`/api/${path}${search}`, BACKEND_URL);
+  const targetUrl = new URL(`/api/${path}${search}`, getBackendUrl());
   const client = targetUrl.protocol === 'https:' ? https : http;
 
   const headers: Record<string, string> = {
@@ -28,34 +30,58 @@ async function proxy(
   if (contentType) headers['content-type'] = contentType;
   const contentLength = req.headers.get('content-length');
   if (contentLength) headers['content-length'] = contentLength;
+  const forwardedFor = req.headers.get('x-forwarded-for');
+  const realIp = req.headers.get('x-real-ip') || req.ip;
+  if (forwardedFor) {
+    headers['x-forwarded-for'] = forwardedFor;
+  } else if (realIp) {
+    headers['x-forwarded-for'] = realIp;
+  }
+
+  const isQuickRead = path === 'health' || path === 'models';
+  const timeoutMs = isQuickRead ? 10_000 : 120_000;
 
   return new Promise<Response>((resolve) => {
+    let settled = false;
+    const finish = (res: Response) => {
+      if (!settled) {
+        settled = true;
+        resolve(res);
+      }
+    };
+
     const proxyReq = client.request(
       targetUrl,
       {
         method: req.method,
         headers,
         family: 4,
+        timeout: timeoutMs,
       },
       (proxyRes) => {
         const resHeaders = new Headers();
-        for (const key of ['content-type', 'content-disposition', 'content-length']) {
+        for (const key of ['content-type', 'content-disposition', 'content-length', 'content-encoding']) {
           const val = proxyRes.headers[key];
           if (typeof val === 'string') resHeaders.set(key, val);
         }
         const status = proxyRes.statusCode || 502;
         if (req.method === 'HEAD' || status === 204 || status === 304) {
           proxyRes.resume();
-          resolve(new Response(null, { status, headers: resHeaders }));
+          finish(new Response(null, { status, headers: resHeaders }));
           return;
         }
         const webStream = Readable.toWeb(proxyRes) as unknown as ReadableStream;
-        resolve(new Response(webStream, { status, headers: resHeaders }));
+        finish(new Response(webStream, { status, headers: resHeaders }));
       }
     );
 
+    proxyReq.on('timeout', () => {
+      proxyReq.destroy(new Error('Upstream backend timed out'));
+    });
+
     proxyReq.on('error', (err) => {
-      resolve(Response.json({ detail: err.message }, { status: 502 }));
+      const isTimeout = err.message.includes('timed out');
+      finish(Response.json({ detail: err.message }, { status: isTimeout ? 504 : 502 }));
     });
 
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.body) {

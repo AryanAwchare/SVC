@@ -51,17 +51,17 @@ def install_requirements_safely(repo_dir: str):
         logger.info(f"Checking dependencies in {req_file}...")
         skip_prefixes = ("torch", "torchaudio", "torchvision", "gradio")
         pkgs = []
-        with open(req_file, "r", encoding="utf-8") as f:
+        with open(req_file, "r", encoding="utf-8-sig") as f:
             for raw_line in f:
                 line = raw_line.strip()
                 if not line or line.startswith("#") or line.startswith("-"):
                     continue
                 pkg_name = re.split(r"[=<>!~\[\s;]", line, maxsplit=1)[0].lower()
-                if pkg_name in skip_prefixes:
+                if pkg_name in skip_prefixes or pkg_name.startswith(skip_prefixes):
                     continue
                 pkgs.append(line)
-        if pkgs:
-            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", *pkgs], check=False)
+        for pkg in pkgs:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", pkg], check=False)
     except Exception as e:
         logger.warning(f"Dependency installation notice (continuing): {e}")
 
@@ -79,7 +79,10 @@ def get_yingmusic_environment() -> Optional[Tuple[str, str]]:
     ]
     repo_dir = None
     for cand in candidates:
-        if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, "inference.py")):
+        if os.path.isdir(cand) and (
+            os.path.isfile(os.path.join(cand, "inference.py"))
+            or os.path.isfile(os.path.join(cand, "infer.py"))
+        ):
             repo_dir = os.path.abspath(cand)
             break
 
@@ -124,11 +127,16 @@ def get_yingmusic_environment() -> Optional[Tuple[str, str]]:
 
     patch_bigvgan(repo_dir)
 
-    # Hugging Face checkpoint downloads
+    # Hugging Face checkpoint downloads (skip network calls when core weights already exist)
     try:
         from huggingface_hub import hf_hub_download, snapshot_download
         models_dir = os.path.join(repo_dir, "models")
         os.makedirs(models_dir, exist_ok=True)
+
+        local_ckpt = os.path.join(models_dir, "YingMusic-SVC-full.pt")
+        local_cfg = os.path.join(models_dir, "config_dit_mel_seed_uvit_whisper_base_f0_44k.yml")
+        if os.path.isfile(local_ckpt) and os.path.isfile(local_cfg):
+            return repo_dir, os.path.abspath(local_ckpt)
 
         logger.info("📥 Downloading YingMusic-SVC-full.pt from Hugging Face (GiantAILab/YingMusic-SVC)...")
         ckpt_path = os.path.abspath(

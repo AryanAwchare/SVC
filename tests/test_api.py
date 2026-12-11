@@ -128,3 +128,57 @@ def test_load_persisted_jobs_marks_in_progress_failed():
     with app_module.jobs_lock:
         assert app_module.jobs_db[jid]["status"] == "FAILED"
         assert "restarted" in app_module.jobs_db[jid]["error"].lower()
+    with open(f"storage/jobs/{jid}.json", "r", encoding="utf-8") as f:
+        persisted = json.load(f)
+    assert persisted["status"] == "FAILED"
+
+
+def test_upload_error_handling_status_lock_and_rate_limit_order():
+    client = TestClient(app_module.app)
+    jid = client.post("/api/jobs", json={"engine": "seed-vc"}).json()["job_id"]
+
+    # Missing ffmpeg returns 503 instead of unhandled 500
+    with patch("app.inspect_audio_container", return_value={"duration_sec": 5.0}), \
+         patch("app.transcode_to_clean_wav", side_effect=FileNotFoundError("ffmpeg not found")):
+        r_missing_ffmpeg = client.post(
+            f"/api/jobs/{jid}/upload/song",
+            files={"file": ("song.mp3", b"1" * 512, "audio/mpeg")},
+        )
+        assert r_missing_ffmpeg.status_code == 503
+
+    # Invalid/unplayable audio during ffmpeg transcode returns 400
+    with patch("app.inspect_audio_container", return_value={"duration_sec": 5.0}), \
+         patch("app.transcode_to_clean_wav", side_effect=RuntimeError("bad stream")):
+        r_bad_audio = client.post(
+            f"/api/jobs/{jid}/upload/song",
+            files={"file": ("song.mp3", b"1" * 512, "audio/mpeg")},
+        )
+        assert r_bad_audio.status_code == 400
+
+    # Failed 404/400 start attempts must NOT consume rate limit quota
+    for _ in range(app_module.RATE_LIMIT_PER_HOUR + 2):
+        assert client.post("/api/jobs/does-not-exist/start", data={"consent": "true"}).status_code == 404
+        assert client.post(f"/api/jobs/{jid}/start", data={"consent": "true"}).status_code == 400
+
+    with patch("app.inspect_audio_container", return_value={"duration_sec": 5.0}), \
+         patch("app.transcode_to_clean_wav", side_effect=lambda src, dst: open(dst, "wb").write(b"RIFF" + b"0" * 200)):
+        assert client.post(f"/api/jobs/{jid}/upload/song", files={"file": ("song.mp3", b"1" * 512, "audio/mpeg")}).status_code == 200
+        assert client.post(f"/api/jobs/{jid}/upload/sample", files={"file": ("ref.wav", b"2" * 512, "audio/wav")}).status_code == 200
+
+    with patch.object(app_module.job_queue, "put"):
+        assert client.post(f"/api/jobs/{jid}/start", data={"consent": "true"}).status_code == 200
+
+    # Uploading while job is QUEUED must be rejected with 409 Conflict
+    r_locked = client.post(f"/api/jobs/{jid}/upload/song", files={"file": ("song.mp3", b"1" * 512, "audio/mpeg")})
+    assert r_locked.status_code == 409
+
+
+def test_create_job_engine_precedence():
+    client = TestClient(app_module.app)
+    r1 = client.post("/api/jobs", json={"engine": "seed-vc", "options": {"engine": "yingmusic"}})
+    assert r1.status_code == 200
+    assert r1.json()["engine"] == "seed-vc"
+
+    r2 = client.post("/api/jobs", json={"options": {"engine": "hybrid-svc"}})
+    assert r2.status_code == 200
+    assert r2.json()["engine"] == "hybrid-svc"

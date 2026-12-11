@@ -238,28 +238,30 @@ def run_conversion_job(job_id: str):
 
 @app.get("/api/health")
 def health():
+    avail = torch.cuda.is_available()
+    vram = torch.cuda.mem_get_info()[0] / (1024**3) if avail else 0.0
     return {
-        "status": "ok",
-        "gpu_available": torch.cuda.is_available(),
-        "gpu_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU",
+        "status": "healthy",
+        "gpu_available": avail,
+        "gpu_name": torch.cuda.get_device_name(0) if avail else "CPU",
+        "free_vram_gb": round(vram, 2),
+        "queue_length": 0,
         "active_jobs": sum(1 for j in jobs_db.values() if j.get("status") in ["QUEUED", "VALIDATING", "CONVERTING", "MIXING"])
     }
 
 @app.get("/api/models")
 def list_models():
     return {
+        "engines": [
+            {"id": "seed-vc", "name": "Seed-VC (Fast, Natural)", "description": "Fast DiT zero-shot voice conversion."},
+            {"id": "yingmusic", "name": "YingMusic-SVC (Cross-Gender)", "description": "Flow-GRPO singing voice conversion with F0-aware timbre adaptation."}
+        ],
         "models": [
             {
                 "id": "zero-shot",
-                "name": "YingMusic-SVC (Best for Cross-Gender & Real Songs)",
+                "name": "Your Voice (Instant Zero-Shot)",
                 "type": "zero-shot",
-                "description": "Flow-GRPO singing voice conversion with F0-aware timbre adaptation."
-            },
-            {
-                "id": "seed-vc",
-                "name": "Seed-VC (Fast, Natural)",
-                "type": "zero-shot",
-                "description": "Fast DiT zero-shot voice conversion."
+                "description": "Instant clone using your uploaded or recorded reference voice."
             }
         ]
     }
@@ -268,26 +270,34 @@ def list_models():
 async def create_job(payload: Optional[Dict[str, Any]] = None):
     job_id = str(uuid.uuid4())
     req_engine = (payload or {}).get("engine", "yingmusic")
+    model_id = (payload or {}).get("model_id", "zero-shot")
     raw_opts = (payload or {}).get("options", {})
     
     jobs_db[job_id] = {
         "job_id": job_id,
         "engine": req_engine,
+        "model_id": model_id,
         "status": "CREATED",
         "progress": 0,
         "message": "Initialized. Ready for uploads.",
         "song_path": None,
         "sample_path": None,
+        "start_time": None,
         "options": {
             "semitone_shift": int(raw_opts.get("semitone_shift", 0)),
             "diffusion_steps": max(40, min(100, int(raw_opts.get("diffusion_steps", 60)))),
             "inference_cfg_rate": float(raw_opts.get("inference_cfg_rate", 0.70)),
-            "output_format": raw_opts.get("output_format", "mp3")
+            "output_format": str(raw_opts.get("output_format", "mp3")).lower(),
+            "reference_type": str(raw_opts.get("reference_type", "singing")).lower(),
+            "use_karaoke": bool(raw_opts.get("use_karaoke", True)),
+            "use_dereverb": bool(raw_opts.get("use_dereverb", False)),
         },
         "outputs": None
     }
     return {
         "job_id": job_id,
+        "engine": req_engine,
+        "model_id": model_id,
         "status": "CREATED",
         "upload_song_url": f"/api/jobs/{job_id}/upload/song",
         "upload_sample_url": f"/api/jobs/{job_id}/upload/sample"
@@ -299,9 +309,18 @@ async def upload_file(job_id: str, file_type: str, file: UploadFile = File(...))
         raise HTTPException(404, "Job not found")
     if file_type not in ("song", "sample"):
         raise HTTPException(400, "file_type must be 'song' or 'sample'")
+    raw_dest = os.path.join(UPLOADS_DIR, f"{job_id}_{file_type}_raw.tmp")
     dest = os.path.join(UPLOADS_DIR, f"{job_id}_{file_type}.wav")
-    with open(dest, "wb") as f:
+    with open(raw_dest, "wb") as f:
         f.write(await file.read())
+    res = subprocess.run(
+        ["ffmpeg", "-y", "-i", raw_dest, "-vn", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", dest],
+        capture_output=True, text=True
+    )
+    if os.path.exists(raw_dest):
+        os.remove(raw_dest)
+    if res.returncode != 0:
+        raise HTTPException(400, f"Invalid audio file: {res.stderr[-200:]}")
     jobs_db[job_id][f"{file_type}_path"] = dest
     if jobs_db[job_id]["song_path"] and jobs_db[job_id]["sample_path"]:
         jobs_db[job_id]["status"] = "UPLOADED"
@@ -311,6 +330,8 @@ async def upload_file(job_id: str, file_type: str, file: UploadFile = File(...))
 
 @app.post("/api/jobs/{job_id}/start")
 def start_job(job_id: str, background_tasks: BackgroundTasks, consent: Optional[bool] = Form(True)):
+    if not consent:
+        raise HTTPException(400, "Explicit voice ownership/authorization consent is required.")
     if job_id not in jobs_db:
         raise HTTPException(404, "Job not found")
     job = jobs_db[job_id]
@@ -318,6 +339,7 @@ def start_job(job_id: str, background_tasks: BackgroundTasks, consent: Optional[
         raise HTTPException(400, "Both song and reference voice sample must be uploaded")
     job["status"] = "QUEUED"
     job["progress"] = 12
+    job["start_time"] = time.time()
     job["message"] = "Job queued for GPU worker..."
     background_tasks.add_task(run_conversion_job, job_id=job_id)
     return {"job_id": job_id, "status": "QUEUED"}
@@ -327,28 +349,55 @@ def get_job(job_id: str):
     if job_id not in jobs_db:
         raise HTTPException(404, "Job not found")
     job = jobs_db[job_id]
+    elapsed = round(time.time() - job["start_time"], 1) if job.get("start_time") else 0
     return {
         "job_id": job["job_id"],
         "engine": job.get("engine", "yingmusic"),
+        "model_id": job.get("model_id", "zero-shot"),
         "status": job["status"],
         "progress": job["progress"],
         "message": job.get("message", ""),
-        "elapsed_seconds": 0,
+        "output_format": job.get("options", {}).get("output_format", "mp3"),
+        "elapsed_seconds": elapsed,
         "error": job.get("error"),
         "outputs": job.get("outputs")
     }
 
 @app.get("/api/jobs/{job_id}/download/{file_type}")
-def download_output(job_id: str, file_type: str):
+def download_output(job_id: str, file_type: str, fmt: Optional[str] = None):
     if job_id not in jobs_db:
         raise HTTPException(404, "Job not found")
     out_dir = os.path.join(OUTPUTS_DIR, job_id)
     target = os.path.join(out_dir, f"{file_type}.wav")
+    media_type = "audio/wav"
+    ext = "wav"
     if file_type == "original":
         target = jobs_db[job_id].get("song_path")
+    elif file_type == "final_mix":
+        selected_fmt = (fmt or jobs_db[job_id].get("options", {}).get("output_format", "mp3")).lower()
+        if selected_fmt == "mp3":
+            mp3_target = os.path.join(out_dir, "final_mix.mp3")
+            if not os.path.isfile(mp3_target) and os.path.isfile(target):
+                subprocess.run(["ffmpeg", "-y", "-i", target, "-codec:a", "libmp3lame", "-b:a", "320k", mp3_target], capture_output=True)
+            if os.path.isfile(mp3_target):
+                target = mp3_target
+                media_type = "audio/mpeg"
+                ext = "mp3"
     if not target or not os.path.isfile(target):
         raise HTTPException(404, "Audio file not found")
-    return FileResponse(target, media_type="audio/wav", filename=f"{file_type}.wav")
+    return FileResponse(target, media_type=media_type, filename=f"{job_id}_{file_type}.{ext}")
+
+@app.delete("/api/jobs/{job_id}")
+def delete_job(job_id: str):
+    if job_id not in jobs_db:
+        raise HTTPException(404, "Job not found")
+    del jobs_db[job_id]
+    shutil.rmtree(os.path.join(OUTPUTS_DIR, job_id), ignore_errors=True)
+    for kind in ("song", "sample"):
+        p = os.path.join(UPLOADS_DIR, f"{job_id}_{kind}.wav")
+        if os.path.exists(p):
+            os.remove(p)
+    return {"job_id": job_id, "deleted": True}
 '''
 
 with open("/content/app_server.py", "w", encoding="utf-8") as f:
@@ -381,5 +430,6 @@ print("=" * 65 + "\n")
 print(f"💡 Put this in your frontend/.env.local:\nNEXT_PUBLIC_API_URL={pub_url}\n")
 
 # 3. Launch Uvicorn Server
+%cd /content
 !uvicorn app_server:app --host 0.0.0.0 --port 8000
 """

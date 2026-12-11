@@ -16,7 +16,9 @@ from engines.hybrid_svc.residual_dit import (
     compute_energy_balanced_flow_loss,
 )
 from engines.hybrid_svc.rewards import compute_mix_aware_reward, compute_grpo_advantages
+from engines.hybrid_svc.runner import _apply_spectral_formant_guidance
 from engines.hybrid_svc.train_grpo import run_sft_step, run_grpo_step
+from engines.yingmusic_svc.runner import resolve_yingmusic_config
 
 
 def test_silence_chunk_split_and_unity_crossfade_roundtrip():
@@ -125,3 +127,24 @@ def test_hybrid_svc_job_creation(tmp_path, monkeypatch):
     res = client.post("/api/jobs", json={"engine": "hybrid-svc", "model_id": "zero-shot"})
     assert res.status_code == 200
     assert res.json()["engine"] == "hybrid-svc"
+
+
+def test_spectral_formant_guidance_preserves_stereo_and_bounds():
+    sr = 44100
+    t = np.linspace(0, 0.25, sr // 4, endpoint=False, dtype=np.float32)
+    sig = 0.4 * np.sin(2 * np.pi * 220.0 * t) + 0.15 * np.sin(2 * np.pi * 660.0 * t)
+    stereo = np.column_stack([sig, sig * 0.8])
+    env = np.mean(estimate_spectral_envelope(sig, sr=sr, hop_length=512), axis=0)
+    guided = _apply_spectral_formant_guidance(stereo, env, blend=0.12, sr=sr)
+    assert guided.shape == stereo.shape
+    assert np.isfinite(guided).all()
+    assert float(np.max(np.abs(guided))) <= 0.95
+
+
+def test_yingmusic_config_resolution_prefers_44k_config(tmp_path):
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "a_wrong.yml").write_text("x: 1\n", encoding="utf-8")
+    (tmp_path / "models").mkdir()
+    preferred = tmp_path / "models" / "config_dit_mel_seed_uvit_whisper_base_f0_44k.yml"
+    preferred.write_text("sr: 44100\n", encoding="utf-8")
+    assert resolve_yingmusic_config(str(tmp_path)) == str(preferred)

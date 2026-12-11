@@ -42,6 +42,30 @@ def patch_bigvgan(seed_vc_dir: str):
             logger.warning(f"BigVGAN patch notice: {e}")
 
 
+def install_requirements_safely(seed_vc_dir: str):
+    """Installs non-PyTorch dependencies from Seed-VC requirements.txt safely."""
+    req_file = os.path.join(seed_vc_dir, "requirements.txt")
+    if not os.path.isfile(req_file):
+        return
+    try:
+        logger.info(f"Checking dependencies in {req_file}...")
+        skip_prefixes = ("torch", "torchaudio", "torchvision", "gradio")
+        pkgs = []
+        with open(req_file, "r", encoding="utf-8-sig") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or line.startswith("-"):
+                    continue
+                pkg_name = re.split(r"[=<>!~\[\s;]", line, maxsplit=1)[0].lower()
+                if pkg_name in skip_prefixes or pkg_name.startswith(skip_prefixes):
+                    continue
+                pkgs.append(line)
+        for pkg in pkgs:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", pkg], check=False)
+    except Exception as e:
+        logger.warning(f"Seed-VC dependency installation notice (continuing): {e}")
+
+
 def get_seed_vc_environment() -> Tuple[str, str, str]:
     """Locates or clones Seed-VC repo and ensures weights exist.
 
@@ -66,6 +90,7 @@ def get_seed_vc_environment() -> Tuple[str, str, str]:
         logger.info(f"📥 Cloning Seed-VC repository into {target}...")
         subprocess.run(["git", "clone", "https://github.com/Plachtaa/seed-vc.git", target], check=True)
         seed_vc_dir = os.path.abspath(target)
+        install_requirements_safely(seed_vc_dir)
 
     patch_bigvgan(seed_vc_dir)
 

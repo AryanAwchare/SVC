@@ -8,7 +8,7 @@ interface VoiceRecorderProps {
   sampleReady: boolean;
 }
 
-export default function VoiceRecorder({ onSampleReady }: VoiceRecorderProps) {
+export default function VoiceRecorder({ onSampleReady, sampleReady }: VoiceRecorderProps) {
   const [mode, setMode] = useState<'record' | 'upload'>('record');
   const [isRecording, setIsRecording] = useState(false);
   const [recordDuration, setRecordDuration] = useState(0);
@@ -17,6 +17,8 @@ export default function VoiceRecorder({ onSampleReady }: VoiceRecorderProps) {
   const [volumeLevel, setVolumeLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
+  const isMountedRef = useRef(true);
+  const recordStartRef = useRef<number>(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -45,13 +47,22 @@ export default function VoiceRecorder({ onSampleReady }: VoiceRecorderProps) {
   };
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
       }
       cleanupRecordingHardware();
     };
   }, []);
+
+  useEffect(() => {
+    if (!sampleReady && audioUrl) {
+      setAudioUrl(null);
+      setIsPlaying(false);
+    }
+  }, [sampleReady, audioUrl]);
 
   useEffect(() => {
     return () => {
@@ -115,14 +126,22 @@ export default function VoiceRecorder({ onSampleReady }: VoiceRecorderProps) {
       };
 
       mediaRecorder.onstop = () => {
+        cleanupRecordingHardware();
+        if (!isMountedRef.current) return;
+        const elapsedSec = (Date.now() - recordStartRef.current) / 1000;
+        if (elapsedSec < 3.0) {
+          setError('Please record at least 3 seconds of clean speech or singing.');
+          onSampleReady(null);
+          return;
+        }
         const mimeType = mediaRecorder.mimeType || 'audio/webm';
         const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
         const url = URL.createObjectURL(audioBlob);
         setAudioUrl(url);
         onSampleReady(audioBlob);
-        cleanupRecordingHardware();
       };
 
+      recordStartRef.current = Date.now();
       mediaRecorder.start();
       setIsRecording(true);
 

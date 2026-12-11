@@ -87,6 +87,11 @@ def main():
     parser.add_argument("--steps", type=int, default=2000, help="Total training steps")
     parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate")
     parser.add_argument("--mode", choices=["sft", "grpo"], default="sft", help="Training stage")
+    parser.add_argument(
+        "--synthetic-smoke-test",
+        action="store_true",
+        help="Run a synthetic zero-tensor dry-run loop to verify gradients and checkpoint saving",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -95,10 +100,23 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     logger.info(f"Loaded {len(manifest)} training entries on device={device} (mode={args.mode}).")
 
+    if not args.synthetic_smoke_test:
+        missing = [
+            entry.get(k)
+            for entry in manifest
+            for k in ("vocal", "ref")
+            if not entry.get(k) or not os.path.isfile(entry[k])
+        ]
+        if missing:
+            raise FileNotFoundError(f"Manifest audio files missing: {missing[:3]}")
+        raise RuntimeError(
+            "Pre-extracted mel/Whisper token feature caches are required for full GPU training; "
+            "pass --synthetic-smoke-test to run a dry-run gradient/checkpoint verification."
+        )
+
     model = ResidualConditioningBridge().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-2)
 
-    # Placeholder tensor loop ready to bind pre-extracted mel/token caches on GPU node
     for step in range(1, min(args.steps, 5) + 1):
         scaf = torch.zeros((2, 64, 128), device=device)
         tgt = torch.zeros((2, 64, 128), device=device)

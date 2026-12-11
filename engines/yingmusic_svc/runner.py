@@ -44,6 +44,19 @@ def inspect_entrypoint(repo_dir: str) -> Tuple[str, str]:
     return infer_py, script_content
 
 
+def resolve_yingmusic_config(repo_dir: str) -> str:
+    """Resolves the YingMusic-SVC / Seed-VC YAML config in priority order."""
+    preferred = [
+        os.path.join(repo_dir, "models", "config_dit_mel_seed_uvit_whisper_base_f0_44k.yml"),
+        os.path.join(repo_dir, "configs", "config.yaml"),
+    ]
+    for path in preferred:
+        if os.path.isfile(path):
+            return path
+    cfg_alt = sorted(glob.glob(os.path.join(repo_dir, "**", "*.y*ml"), recursive=True))
+    return cfg_alt[0] if cfg_alt else ""
+
+
 def execute_yingmusic(
     vocals_path: str,
     reference_path: str,
@@ -77,10 +90,7 @@ def execute_yingmusic(
     shift_flag = "--pitch-shift" if "--pitch-shift" in script_text else "--semi-tone-shift"
     out_flag = "--output" if "--output" in script_text or "--output_dir" not in script_text else "--output_dir"
 
-    cfg_path = os.path.join(repo_dir, "configs", "config.yaml")
-    if not os.path.isfile(cfg_path):
-        cfg_alt = glob.glob(os.path.join(repo_dir, "**", "*.y*ml"), recursive=True)
-        cfg_path = cfg_alt[0] if cfg_alt else ""
+    cfg_path = resolve_yingmusic_config(repo_dir)
 
     has_gpu = is_cuda_available() if device is None else (device.lower() == "cuda")
     fp16_val = "True" if has_gpu else "False"
@@ -114,8 +124,8 @@ def execute_yingmusic(
 
     res = subprocess.run(cmd, cwd=repo_dir, capture_output=True, text=True, timeout=timeout_sec, env=sub_env)
     if res.returncode != 0:
-        err_msg = (res.stderr or res.stdout or "Subprocess failed")[:600]
-        logger.error(f"[YingMusic-SVC Error (first 600 chars)]:\n{err_msg}")
+        err_msg = (res.stderr or res.stdout or "Subprocess failed")[-800:]
+        logger.error(f"[YingMusic-SVC Error (last 800 chars)]:\n{err_msg}")
         raise RuntimeError(f"YingMusic-SVC failed (exit code {res.returncode}):\n{err_msg.strip()}")
 
     wavs = [os.path.join(output_dir, f) for f in os.listdir(output_dir) if f.endswith(".wav")]

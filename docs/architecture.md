@@ -75,6 +75,8 @@ flowchart TD
 
 ---
 
+> **Note on current implementation layout:** The active implementation lives at the repository root ([`app.py`](../app.py), [`worker.py`](../worker.py), [`engines/`](../engines/), [`eval/`](../eval/), [`research/`](../research/), [`frontend/`](../frontend/)) with JSON job persistence in `storage/jobs/` and a Next.js API proxy in [`frontend/app/api/[...path]/route.ts`](../frontend/app/api/[...path]/route.ts). The tree below reflects the original target specification.
+
 ### 3. Repository Folder Structure
 
 ```

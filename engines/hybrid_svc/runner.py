@@ -6,9 +6,55 @@ from typing import Optional
 import numpy as np
 
 from .ddsp_scaffold import estimate_spectral_envelope, synthesize_harmonic_scaffold
+from engines.common.audio_utils import ensure_stereo
 from engines.seed_vc.runner import execute_seed_vc
 
 logger = logging.getLogger("VocalMorph.HybridSVC.Runner")
+
+
+def _apply_spectral_formant_guidance(
+    neural_stereo: np.ndarray,
+    target_env: np.ndarray,
+    blend: float = 0.12,
+    sr: int = 44100,
+    hop_length: int = 512,
+    n_fft: int = 2048,
+) -> np.ndarray:
+    """Gently tilts STFT magnitudes toward target_env while preserving neural phase."""
+    from scipy.signal import stft, istft
+
+    if neural_stereo.shape[0] < 64 or blend <= 0:
+        return neural_stereo
+
+    mono_n = neural_stereo.mean(axis=1)
+    neural_env = np.mean(
+        estimate_spectral_envelope(mono_n, sr=sr, hop_length=hop_length, n_fft=n_fft),
+        axis=0,
+    )
+    tgt_vec = np.asarray(target_env, dtype=np.float32).reshape(-1)
+    if tgt_vec.shape[0] != neural_env.shape[0]:
+        return neural_stereo
+
+    # Smooth formant correction ratio clamped to avoid extreme boost/cut
+    ratio = np.clip((tgt_vec + 1e-5) / (neural_env + 1e-5), 0.70, 1.40)
+    gain_curve = ((1.0 - blend) + blend * ratio).astype(np.float32)[:, None]
+
+    out_channels = []
+    nperseg = min(n_fft, neural_stereo.shape[0])
+    noverlap = max(0, nperseg - hop_length)
+    for ch in range(neural_stereo.shape[1]):
+        _, _, Zxx = stft(neural_stereo[:, ch], fs=sr, nperseg=nperseg, noverlap=noverlap, nfft=n_fft)
+        _, recon = istft(Zxx * gain_curve, fs=sr, nperseg=nperseg, noverlap=noverlap, nfft=n_fft)
+        out_channels.append(recon[:neural_stereo.shape[0]])
+
+    guided = np.column_stack(out_channels).astype(np.float32)
+    rms_in = float(np.sqrt(np.mean(neural_stereo ** 2) + 1e-9))
+    rms_out = float(np.sqrt(np.mean(guided ** 2) + 1e-9))
+    guided *= rms_in / rms_out
+    peak = float(np.max(np.abs(guided)))
+    if peak > 0.95:
+        guided = guided / peak * 0.95
+    return guided
 
 
 def execute_hybrid_svc(
@@ -61,18 +107,13 @@ def execute_hybrid_svc(
         device=device,
     )
 
-    # 3. Phase-align RMS & blend harmonic scaffold reinforcement for stable pitch/formants
-    y_neural, _ = librosa.load(neural_out, sr=sr, mono=True)
-    n = min(len(y_neural), len(scaffold))
-    if n > 0 and scaffold_blend > 0:
-        scaf_seg = scaffold[:n]
-        rms_n = float(np.sqrt(np.mean(y_neural[:n] ** 2) + 1e-9))
-        rms_s = float(np.sqrt(np.mean(scaf_seg ** 2) + 1e-9))
-        scaf_matched = scaf_seg * (rms_n / rms_s)
-        blended = (1.0 - scaffold_blend) * y_neural[:n] + scaffold_blend * scaf_matched
-        peak = float(np.max(np.abs(blended)))
-        if peak > 0.95:
-            blended = blended / peak * 0.95
+    # 3. Phase-coherent spectral-envelope formant reinforcement (preserves stereo & neural phase)
+    y_neural_raw, _ = librosa.load(neural_out, sr=sr, mono=False)
+    y_neural = ensure_stereo(y_neural_raw)
+    if y_neural.shape[0] > 0 and scaffold_blend > 0:
+        blended = _apply_spectral_formant_guidance(
+            y_neural, mean_env, blend=scaffold_blend, sr=sr, hop_length=hop_length
+        )
         hybrid_out = os.path.join(output_dir, "hybrid_converted.wav")
         sf.write(hybrid_out, blended, sr, subtype="PCM_16")
         return hybrid_out

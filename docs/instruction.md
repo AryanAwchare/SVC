@@ -27,38 +27,20 @@ In the project root, create a `.env` file copied from `.env.example`:
 cp .env.example .env
 ```
 
-#### `.env` Key Reference
+#### `.env` Key Reference (see `.env.example`)
 
 ```ini
-# Environment Mode
-ENVIRONMENT=development
-DEBUG=true
-
-# Server Configuration
-API_HOST=127.0.0.1
+DEBUG=false
+API_HOST=0.0.0.0
 API_PORT=8000
-CLIENT_ORIGIN=http://localhost:3000
+CLIENT_ORIGIN=http://localhost:3000,http://127.0.0.1:3000
 
-# GPU Execution Mode: set to 'true' for free local CPU testing!
-# When 'true', simulated pitch-shift audio is returned without touching cloud GPU.
-USE_MOCK_GPU=true
+# Optional ngrok tunnel for Google Colab GPU backend
+NGROK_AUTHTOKEN=
+NGROK_DOMAIN=
 
-# Modal Cloud GPU Configuration (Required only when USE_MOCK_GPU=false)
-MODAL_TOKEN_ID=
-MODAL_TOKEN_SECRET=
-MODAL_APP_NAME=vocal-morph-gpu
-
-# Storage Configuration
-# 'local' writes to ./backend/storage_data; 's3' uses Cloudflare R2 or AWS S3
-STORAGE_BACKEND=local
-LOCAL_STORAGE_DIR=./backend/storage_data
-S3_BUCKET_NAME=
-S3_ENDPOINT_URL=
-S3_ACCESS_KEY_ID=
-S3_SECRET_ACCESS_KEY=
-S3_REGION=auto
-
-# Security & Constraints
+MAX_SONG_BYTES=52428800
+MAX_SAMPLE_BYTES=10485760
 MAX_SONG_DURATION_SEC=360
 MAX_SAMPLE_DURATION_SEC=60
 JOB_RETENTION_HOURS=24
@@ -67,15 +49,12 @@ RATE_LIMIT_PER_HOUR=10
 
 ---
 
-### 3. Local Development (CPU Only - Mock GPU Mode)
-
-You can build, test, and run the entire web application and API on your laptop with **zero GPU requirements and zero cloud costs** using `USE_MOCK_GPU=true`. In this mode, the worker executes a lightweight CPU audio simulation that separates and gently pitch-shifts the original vocal so you can verify the entire UI, audio recorder, polling states, and A/B comparison player.
+### 3. Local Development (Backend + Frontend)
 
 #### 3.1 Step A: Setup & Run Backend (FastAPI)
 
 1. Open a terminal in the project root:
    ```bash
-   cd backend
    python -m venv venv
    ```
 2. Activate the virtual environment:
@@ -92,20 +71,12 @@ You can build, test, and run the entire web application and API on your laptop w
    pip install --upgrade pip
    pip install -r requirements.txt
    ```
-4. Start the FastAPI backend server:
+4. Start the FastAPI backend server from the project root:
    ```bash
-   uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+   uvicorn app:app --reload --host 0.0.0.0 --port 8000
    ```
 5. Verify health:
-   Open `http://localhost:8000/api/health` in your browser. You should see:
-   ```json
-   {
-     "status": "healthy",
-     "gpu_mode": "mock",
-     "storage_backend": "local"
-   }
-   ```
-   Interactive OpenAPI docs are at `http://localhost:8000/docs`.
+   Open `http://localhost:8000/api/health` in your browser or check OpenAPI docs at `http://localhost:8000/docs`.
 
 ---
 
@@ -144,9 +115,9 @@ For students who do not want to set up paid cloud accounts or manage cloud crede
 #### 4.1 Step-by-Step Colab Backend Launch
 1. Open Google Colab and upload [`notebooks/singing_voice_conversion_colab.ipynb`](../notebooks/singing_voice_conversion_colab.ipynb).
 2. Set runtime type to **T4 GPU** (`Runtime -> Change runtime type -> T4 GPU`).
-3. Get your free ngrok authtoken from [dashboard.ngrok.com/get-started/your-authtoken](https://dashboard.ngrok.com/get-started/your-authtoken).
-4. Paste your token in Cell 7: `NGROK_AUTH_TOKEN = "your_token_here"`.
-5. Run all cells (`Runtime -> Run all`).
+3. Run Cells 1–3 to clone the repo, install audio packages, and download engine checkpoints.
+4. For the local web UI, run **Cell 6** (`Start VocalMorph API Server + Ngrok Tunnel`) with your `NGROK_AUTHTOKEN` from [dashboard.ngrok.com/get-started/your-authtoken](https://dashboard.ngrok.com/get-started/your-authtoken). (To convert directly inside Colab without ngrok, use Cells 4–5 instead.)
+5. Wait for Cell 6 to print the public ngrok URL.
 6. Colab will print your public API endpoint:
    ```
    🚀 PUBLIC API URL: https://xxxx-xx-xx-xx-xx.ngrok-free.app

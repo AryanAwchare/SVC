@@ -43,14 +43,18 @@ export default function Home() {
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const refreshModels = React.useCallback(() => {
     getAvailableModels().then((catalog) => {
       setAvailableModels(catalog.models);
-      if (!catalog.models.some((m) => m.id === selectedModelId)) {
-        setSelectedModelId('zero-shot');
-      }
+      setSelectedModelId((prev) =>
+        catalog.models.some((m) => m.id === prev) ? prev : 'zero-shot'
+      );
     });
-  }, [selectedModelId]);
+  }, []);
+
+  useEffect(() => {
+    refreshModels();
+  }, [refreshModels]);
 
   // Managed polling lifecycle with cleanup and error bailout
   useEffect(() => {
@@ -117,7 +121,14 @@ export default function Home() {
       await uploadAudioFile(jId, 'song', selectedSong, selectedSong.name);
 
       if (requiresVoiceSample && voiceSample) {
-        const sampleFilename = voiceSample instanceof File ? voiceSample.name : 'recorded_sample.webm';
+        const ext = voiceSample.type.includes('mp4')
+          ? 'm4a'
+          : voiceSample.type.includes('ogg')
+          ? 'ogg'
+          : voiceSample.type.includes('wav')
+          ? 'wav'
+          : 'webm';
+        const sampleFilename = voiceSample instanceof File ? voiceSample.name : `recorded_sample.${ext}`;
         await uploadAudioFile(jId, 'sample', voiceSample, sampleFilename);
       }
 
@@ -144,7 +155,7 @@ export default function Home() {
   return (
     <div className="min-h-screen bg-[#070b14] text-slate-100 flex flex-col justify-between">
       <div>
-        <Header />
+        <Header onBackendOnline={refreshModels} />
 
         <main className="max-w-4xl mx-auto px-4 py-8 sm:py-12">
           {!isProcessing && jobStatus?.status !== 'DONE' && (

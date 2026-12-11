@@ -21,6 +21,35 @@ from worker import gpu_pipeline_worker
 logger = logging.getLogger("VocalMorph.App")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
+
+def _load_local_env():
+    """Loads environment variables from a local .env file if present."""
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(env_path, override=False)
+        return
+    except ImportError:
+        pass
+    if not os.path.isfile(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key:
+                    os.environ.setdefault(key, val)
+    except Exception as e:
+        logger.warning(f"Failed loading .env file: {e}")
+
+
+_load_local_env()
+
 DEBUG_MODE = os.environ.get("DEBUG", "false").lower() == "true"
 MAX_SONG_BYTES = int(os.environ.get("MAX_SONG_BYTES", 50 * 1024 * 1024))
 MAX_SAMPLE_BYTES = int(os.environ.get("MAX_SAMPLE_BYTES", 10 * 1024 * 1024))
@@ -60,13 +89,7 @@ for d in ["storage/uploads", "storage/stems", "storage/outputs", "storage/jobs",
     os.makedirs(d, exist_ok=True)
 
 
-def save_job_state(job_id: str):
-    """Atomically writes job state JSON to disk under lock."""
-    with jobs_lock:
-        data = jobs_db.get(job_id)
-        if data is None:
-            return
-        payload = json.dumps(data, indent=2)
+def _write_job_payload(job_id: str, payload: str):
     target = f"storage/jobs/{job_id}.json"
     tmp_path = f"{target}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
@@ -74,8 +97,19 @@ def save_job_state(job_id: str):
     os.replace(tmp_path, target)
 
 
+def save_job_state(job_id: str):
+    """Atomically writes job state JSON to disk under lock."""
+    with jobs_lock:
+        data = jobs_db.get(job_id)
+        if data is None:
+            return
+        payload = json.dumps(data, indent=2)
+    _write_job_payload(job_id, payload)
+
+
 def load_persisted_jobs():
     """Reloads persisted jobs on startup and marks interrupted runs as FAILED."""
+    updated_payloads: List[tuple[str, str]] = []
     with jobs_lock:
         for path in glob.glob("storage/jobs/*.json"):
             try:
@@ -88,9 +122,15 @@ def load_persisted_jobs():
                     data["status"] = "FAILED"
                     data["error"] = "Server restarted while job was in progress."
                     data["message"] = data["error"]
+                    updated_payloads.append((jid, json.dumps(data, indent=2)))
                 jobs_db[jid] = data
             except Exception as e:
                 logger.warning(f"Failed loading persisted job {path}: {e}")
+    for jid, payload in updated_payloads:
+        try:
+            _write_job_payload(jid, payload)
+        except Exception as e:
+            logger.warning(f"Failed persisting recovered state for job {jid}: {e}")
 
 
 def purge_job_files(job_id: str):
@@ -214,7 +254,9 @@ def create_job(request: Optional[JobCreateRequest] = None):
     raw_opts = request.options.model_dump() if request and request.options else {}
     req_engine = "seed-vc"
     if request:
-        if raw_opts.get("engine") and raw_opts.get("engine") != "seed-vc":
+        if "engine" in request.model_fields_set and request.engine:
+            req_engine = str(request.engine).lower()
+        elif request.options and "engine" in request.options.model_fields_set and raw_opts.get("engine"):
             req_engine = str(raw_opts.get("engine")).lower()
         elif request.engine:
             req_engine = str(request.engine).lower()
@@ -284,8 +326,11 @@ def create_job(request: Optional[JobCreateRequest] = None):
 @app.post("/api/jobs/{job_id}/upload/{file_type}")
 async def upload_file(job_id: str, file_type: str, file: UploadFile = File(...)):
     with jobs_lock:
-        if job_id not in jobs_db:
+        job = jobs_db.get(job_id)
+        if not job:
             raise HTTPException(404, "Job not found.")
+        if job.get("status") in {"QUEUED", "VALIDATING", "SEPARATING", "CONVERTING", "MIXING", "DONE"}:
+            raise HTTPException(409, f"Cannot upload files while job is in status '{job.get('status')}'.")
     if file_type not in ["song", "sample"]:
         raise HTTPException(400, "file_type must be 'song' or 'sample'.")
 
@@ -318,7 +363,12 @@ async def upload_file(job_id: str, file_type: str, file: UploadFile = File(...))
         if meta["duration_sec"] > max_dur:
             raise HTTPException(400, f"{file_type} duration ({meta['duration_sec']:.1f}s) exceeds {int(max_dur)}s limit.")
 
-        transcode_to_clean_wav(raw_dest, wav_dest)
+        try:
+            transcode_to_clean_wav(raw_dest, wav_dest)
+        except FileNotFoundError as e:
+            raise HTTPException(503, "FFmpeg is not installed or not available on server PATH.") from e
+        except RuntimeError as e:
+            raise HTTPException(400, f"Invalid or undecodable audio file: {e}") from e
     finally:
         if os.path.exists(raw_dest):
             os.remove(raw_dest)
@@ -335,20 +385,26 @@ async def upload_file(job_id: str, file_type: str, file: UploadFile = File(...))
     return {"job_id": job_id, "status": new_status}
 
 
+def _get_client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        first_ip = xff.split(",")[0].strip()
+        if first_ip:
+            return first_ip
+    xri = request.headers.get("x-real-ip", "").strip()
+    if xri:
+        return xri
+    return request.client.host if request.client else "unknown"
+
+
 @app.post("/api/jobs/{job_id}/start")
 def start_job(job_id: str, request: Request, consent: Optional[bool] = Form(True)):
     if not consent:
         raise HTTPException(400, "Explicit voice ownership/authorization consent is required.")
 
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _get_client_ip(request)
     now = time.time()
     with jobs_lock:
-        recent = [t for t in rate_limit_hits[client_ip] if now - t < 3600]
-        if len(recent) >= RATE_LIMIT_PER_HOUR:
-            raise HTTPException(429, "Hourly job rate limit exceeded. Please try again later.")
-        recent.append(now)
-        rate_limit_hits[client_ip] = recent
-
         if job_id not in jobs_db:
             raise HTTPException(404, "Job not found.")
         job = jobs_db[job_id]
@@ -356,6 +412,13 @@ def start_job(job_id: str, request: Request, consent: Optional[bool] = Form(True
             raise HTTPException(400, "Both 'song' and 'sample' audio must be uploaded first.")
         if job.get("status") not in ("UPLOADED", "FAILED"):
             raise HTTPException(409, f"Job cannot be started from status '{job.get('status')}'.")
+
+        recent = [t for t in rate_limit_hits[client_ip] if now - t < 3600]
+        if len(recent) >= RATE_LIMIT_PER_HOUR:
+            raise HTTPException(429, "Hourly job rate limit exceeded. Please try again later.")
+        recent.append(now)
+        rate_limit_hits[client_ip] = recent
+
         job["status"] = "QUEUED"
         job["error"] = None
     save_job_state(job_id)

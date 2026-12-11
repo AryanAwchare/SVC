@@ -147,7 +147,7 @@ def run_engine_subprocess(engine: str, vocals_path: str, ref_path: str, out_dir:
     logger.info(f"[Worker Subprocess]: {' '.join(cmd)}")
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
     if res.returncode != 0:
-        err = (res.stderr or res.stdout or "Subprocess failed")[:500]
+        err = (res.stderr or res.stdout or "Subprocess failed")[-800:].strip()
         if engine == "yingmusic":
             raise RuntimeError(f"YingMusic-SVC conversion failed. Try Seed-VC as a fallback. Detail: {err}")
         raise RuntimeError(f"{engine} conversion failed: {err}")
@@ -185,14 +185,16 @@ def run_chunked_engine(engine: str, vocals_path: str, ref_path: str, out_dir: st
         return run_engine_subprocess(engine, vocals_path, ref_path, out_dir, shift, opts)
 
     converted_chunks = []
-    for idx, (chunk_path, _, _) in enumerate(segments):
+    expected_lengths = []
+    for idx, (chunk_path, s_idx, e_idx) in enumerate(segments):
         c_out_dir = os.path.join(out_dir, f"_chunk_{idx:03d}")
         _clean_subdir(c_out_dir)
         converted_chunks.append(run_engine_subprocess(engine, chunk_path, ref_path, c_out_dir, shift, opts))
+        expected_lengths.append(e_idx - s_idx)
         clean_vram()
 
     stitched_out = os.path.join(out_dir, "stitched_converted.wav")
-    return stitch_chunk_files(converted_chunks, stitched_out, overlap_sec=0.75)
+    return stitch_chunk_files(converted_chunks, stitched_out, overlap_sec=0.75, expected_lengths=expected_lengths)
 
 
 def process_job(job: Dict[str, Any], save_fn, lock=None):
@@ -244,13 +246,20 @@ def process_job(job: Dict[str, Any], save_fn, lock=None):
         if inst_shift != 0:
             shifted_inst = os.path.join(stems_dir, "inst_shifted.wav")
             if pitch_shift_rubberband(inst, shifted_inst, inst_shift):
-                inst = shifted_inst
                 if backing and os.path.isfile(backing):
                     shifted_backing = os.path.join(stems_dir, "backing_shifted.wav")
                     if pitch_shift_rubberband(backing, shifted_backing, inst_shift):
+                        inst = shifted_inst
                         backing = shifted_backing
+                    else:
+                        warnings.append("Backing vocal pitch shift failed; keeping accompaniment in original key.")
+                        inst_shift = 0
+                        applied_shift = 0
+                else:
+                    inst = shifted_inst
             else:
                 inst_shift = 0
+                applied_shift = 0
 
         engine = str(opts.get("engine", "seed-vc")).lower()
         if engine not in ["seed-vc", "yingmusic", "hybrid-svc"]:

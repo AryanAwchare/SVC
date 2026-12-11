@@ -33,7 +33,7 @@ cell2_code = r"""%cd /content/SVC
 !apt-get install -y -qq --fix-missing ffmpeg rubberband-cli librubberband-dev || true
 !pip install -q --upgrade pip setuptools wheel
 !pip install -q -r requirements.txt
-!pip install -q audio-separator demucs torchaudio omegaconf einops transformers
+!pip install -q audio-separator demucs torchaudio omegaconf einops transformers munch pyyaml
 print("✅ Audio environment & dependencies installed!")
 """
 
@@ -57,12 +57,12 @@ use_dereverb = False #@param {type:"boolean"}
 output_format = "mp3" #@param ["mp3", "wav"]
 
 import os, time
+%cd /content/SVC
 from google.colab import files
 from IPython.display import Audio, display, Markdown
 from engines.common.audio_utils import transcode_to_clean_wav
 from worker import process_job
 
-%cd /content/SVC
 os.makedirs("storage/uploads", exist_ok=True)
 os.makedirs("storage/stems", exist_ok=True)
 os.makedirs("storage/outputs", exist_ok=True)
@@ -142,6 +142,7 @@ use_dereverb = False #@param {type:"boolean"}
 output_format = "mp3" #@param ["mp3", "wav"]
 
 import time
+%cd /content/SVC
 from google.colab import files
 from IPython.display import Audio, display, Markdown
 from worker import process_job
@@ -177,6 +178,29 @@ else:
     print("❌ Failed:", job.get("error"))
 """
 
+cell6_md = "### **Cell 6 (Optional): Launch Backend API + Ngrok for Local Web UI**\nRun this cell when connecting your local Next.js frontend (`frontend/.env.local`) to Colab's GPU via ngrok."
+cell6_code = r"""#@title 🌐 Start VocalMorph API Server + Ngrok Tunnel { display-mode: "form" }
+NGROK_AUTHTOKEN = "" #@param {type:"string"}
+
+import os
+%cd /content/SVC
+
+token = NGROK_AUTHTOKEN.strip() or os.environ.get("NGROK_AUTHTOKEN", "").strip()
+if not token:
+    try:
+        from google.colab import userdata
+        token = (userdata.get("NGROK_AUTHTOKEN") or "").strip()
+    except Exception:
+        pass
+
+if not token:
+    raise ValueError("Provide NGROK_AUTHTOKEN in the form field, Colab Secrets, or environment before starting ngrok.")
+
+os.environ["NGROK_AUTHTOKEN"] = token
+print("Starting app.py with ngrok tunnel... Copy the printed URL into frontend/.env.local as NEXT_PUBLIC_API_URL=<url>")
+!python app.py
+"""
+
 nb.cells = [
     nbf.v4.new_markdown_cell(header_md),
     nbf.v4.new_markdown_cell(cell1_md),
@@ -189,6 +213,8 @@ nb.cells = [
     nbf.v4.new_code_cell(cell4_code.strip()),
     nbf.v4.new_markdown_cell(cell5_md),
     nbf.v4.new_code_cell(cell5_code.strip()),
+    nbf.v4.new_markdown_cell(cell6_md),
+    nbf.v4.new_code_cell(cell6_code.strip()),
 ]
 
 with open("notebooks/singing_voice_conversion_colab.ipynb", "w", encoding="utf-8") as f:
