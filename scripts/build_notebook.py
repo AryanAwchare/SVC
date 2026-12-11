@@ -33,7 +33,7 @@ cell2_code = r"""%cd /content/SVC
 !apt-get install -y -qq --fix-missing ffmpeg rubberband-cli librubberband-dev || true
 !pip install -q --upgrade pip setuptools wheel
 !pip install -q -r requirements.txt
-!pip install -q audio-separator demucs torchaudio omegaconf einops transformers munch pyyaml
+!pip install -q audio-separator demucs torchaudio omegaconf einops transformers munch pyyaml antlr4-python3-runtime==4.9.3
 print("✅ Audio environment & dependencies installed!")
 """
 

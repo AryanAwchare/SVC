@@ -54,8 +54,17 @@ def install_requirements_safely(repo_dir: str):
         skip_prefixes = (
             "torch", "torchaudio", "torchvision", "gradio", "sounddevice", "pyaudio",
             "numpy", "scipy", "librosa", "soundfile", "transformers", "einops",
-            "omegaconf", "huggingface", "pyyaml", "munch",
+            "omegaconf", "huggingface", "hydra",
         )
+        for essential in ("munch", "pyyaml"):
+            try:
+                importlib.metadata.distribution(essential)
+            except importlib.metadata.PackageNotFoundError:
+                subprocess.run(
+                    [sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--prefer-binary", essential],
+                    check=False,
+                    timeout=45,
+                )
         with open(req_file, "r", encoding="utf-8-sig") as f:
             for raw_line in f:
                 line = raw_line.strip()
